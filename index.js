@@ -24,6 +24,10 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 
+// 开发环境 React 页面地址
+const DEV_URL =
+  "http://localhost:8001/web/metro/login?projectId=14701e1d-e577-49ba-81b8-10eef8a5afd0";
+
 // ============================================================
 // 配置相关
 // ------------------------------------------------------------
@@ -60,20 +64,28 @@ function parseIni (content) {
 
 // 读取外部配置并拼接登录页 URL；失败则回退默认 URL
 function getAppConfig () {
+
+  if (!app.isPackaged && process.env.METRO_DEV === "1") {
+    console.log("[开发环境] 使用本地 React 页面：", DEV_URL);
+    return DEV_URL;
+  }
+
   try {
     if (!fs.existsSync(CONFIG_PATH)) {
       console.warn(`[配置] 未找到配置文件 ${CONFIG_PATH}，使用默认地址。`);
       return DEFAULT_URL;
     }
 
-    const content = fs.readFileSync(CONFIG_PATH, 'utf-8');
+    const content = fs.readFileSync(CONFIG_PATH, "utf-8");
     const config = parseIni(content);
     const { protocol, host, port, path: urlPath, projectId } = config;
 
     // 校验必要字段是否齐全
-    const missing = [protocol, host, port, urlPath, projectId].some(v => v === undefined || v === '');
+    const missing = [protocol, host, port, urlPath, projectId].some(
+      (v) => v === undefined || v === "",
+    );
     if (missing) {
-      console.warn('[配置] 配置文件字段不完整，使用默认地址。', config);
+      console.warn("[配置] 配置文件字段不完整，使用默认地址。", config);
       return DEFAULT_URL;
     }
 
@@ -81,7 +93,7 @@ function getAppConfig () {
     console.log(`[配置] 已加载配置文件，登录地址：${url}`);
     return url;
   } catch (error) {
-    console.error('[配置] 读取配置文件失败，使用默认地址。', error);
+    console.error("[配置] 读取配置文件失败，使用默认地址。", error);
     return DEFAULT_URL;
   }
 }
