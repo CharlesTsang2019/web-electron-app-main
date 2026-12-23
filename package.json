@@ -1,0 +1,67 @@
+{
+  "name": "tianjin-metro",
+  "version": "1.0.0",
+  "description": "TianjinMetro APP",
+  "main": "index.js",
+  "author": "syn",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "overrides": {
+    "@noble/hashes": "1.6.0"
+  },
+  "scripts": {
+    "start": "electron .",
+    "start:win": "chcp 65001 && set \"ELECTRON_RUN_AS_NODE=\" && electron .",
+    "build": "electron-builder",
+    "package": "electron-builder",
+    "build:win": "electron-builder --win nsis",
+    "build:linux": "electron-builder --linux",
+    "package:dir": "electron-builder --win dir"
+  },
+  "build": {
+    "appId": "com.tianjin.metro",
+    "productName": "Tianjin Metro",
+    "files": [
+      "index.js",
+      "preload.js",
+      "iscs.ini",
+      "package.json",
+      "!plans/**/*"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "target": [
+        "deb",
+        "AppImage"
+      ],
+      "icon": "build/icon.png",
+      "category": "Utility",
+      "maintainer": "syn <syn@example.com>",
+      "vendor": "Tianjin Metro",
+      "synopsis": "天津地铁 ISCS 客户端"
+    },
+    "deb": {
+      "depends": [
+        "libnotify4",
+        "libxtst6",
+        "libnss3"
+      ],
+      "category": "Utility"
+    }
+  },
+  "devDependencies": {
+    "electron": "^39.1.2",
+    "electron-builder": "^26.0.12"
+  }
+}

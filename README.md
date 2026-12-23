@@ -1,0 +1,202 @@
+# Web Electron App
+
+这是一个基于 Electron 的 Web 应用程序项目（天津地铁 ISCS 客户端），适用于需要将 Web 页面打包为桌面应用的场景。支持 **Windows** 与 **Linux（Ubuntu 等）** 平台。
+
+## 功能简介
+- 使用 Electron 构建跨平台桌面应用
+- 可加载本地或远程 Web 页面
+- 支持自定义窗口样式和交互逻辑
+- 多显示器分屏（登录成功后各屏各开窗口，共用同一会话 Cookie）
+- 通过外部 INI 配置文件加载登录地址，无需重新打包即可切换服务器
+- 自动获取本机 MAC 地址写入页面，供登录接口读取
+
+## 安装指南
+1. 确保已安装 [Node.js](https://nodejs.org)（建议 18 LTS 或以上）和 [npm](https://www.npmjs.com/)
+2. 进入项目目录并安装依赖
+   ```bash
+   cd web-electron-app
+   npm install
+   ```
+
+### Ubuntu 环境准备（打包前必装）
+在 Ubuntu 上执行 `npm run build:linux` 前，需要先安装 Node.js/npm 及 electron-builder 打包所需的系统依赖。
+
+> ⚠️ **版本要求**：本项目依赖 electron-builder 26 + Electron 39，要求 **Node.js ≥ 18**。
+> 若出现 `Error: Cannot find module 'fs/promises'`，说明当前 Node 版本过低（< 14），请按下方步骤升级。
+
+**① 安装 Node.js + npm**（**不要**直接用 `apt install nodejs`，Ubuntu 仓库自带版本往往过旧）。
+
+推荐方式 A：**nvm**（可灵活切换版本，不影响系统 Node）：
+```bash
+curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash
+# 重新打开终端或 source 配置后：
+nvm install 18        # 安装 Node 18 LTS
+nvm use 18
+node -v               # 确认 v18.x.x（npm 随 Node 一并安装）
+npm -v
+```
+
+推荐方式 B：**NodeSource**（系统级安装）：
+```bash
+curl -fsSL https://deb.nodesource.com/setup_18.x | sudo -E bash -
+sudo apt-get install -y nodejs
+node -v               # 确认 v18.x.x
+```
+
+**② 安装打包系统依赖**（生成 deb/AppImage 需要）：
+```bash
+sudo apt-get update
+sudo apt-get install -y \
+  build-essential \
+  dpkg \
+  fakeroot \
+  libelf-dev \
+  libnss3 \
+  libxtst6 \
+  libgtk-3-0 \
+  libnotify4 \
+  libasound2 \
+  libgbm1 \
+  libxss1 \
+  rpm \
+  wget
+```
+> 说明：`build-essential/dpkg/fakeroot/libelf-dev` 是 electron-builder 生成 deb 的基础依赖；其余库是 Electron 运行时（以及打包后运行）所需的图形/音频库。
+
+**③ 安装项目依赖并打包**：
+```bash
+# 重要：首次/升级 Node 后必须先清理旧依赖，否则会缓存不兼容的旧版本
+rm -rf node_modules package-lock.json
+npm install
+npm run build:linux
+```
+产物输出到 [`dist`](dist) 目录。
+
+#### 常见问题排查
+
+**① `Error [ERR_REQUIRE_ESM]: require() of ES Module .../node_modules/@noble/hashes/blake2.js ... not supported`**
+electron-builder 的 blockmap 模块用 CommonJS `require()` 加载 `@noble/hashes`，而该包 2.x 改成了纯 ESM，导致冲突。本项目已在 [`package.json`](package.json) 用 `overrides` 将其锁定到兼容的 **1.6.0**。只要**清理依赖后重新安装**即可解决：
+```bash
+rm -rf node_modules package-lock.json
+npm install
+npm run build:linux
+```
+> 若仍报错（旧 lockfile 残留），可强制重装：`npm install --force`。
+
+**② `Error: Cannot find module 'fs/promises'`**
+这是 **Node.js 版本过低**（< 14）的典型表现。本项目 [`index.js`](index.js) 本身未使用该模块，报错来自依赖。解决：按上面「① 安装 Node.js」升级到 Node 18+，重新 `npm install` 后再打包。
+
+## 配置文件部署（重要）
+应用启动时会从**固定路径**读取 `iscs.ini` 来加载登录页地址。路径按操作系统区分：
+
+| 操作系统 | 配置文件路径 |
+| -------- | ------------ |
+| Windows  | `C:\Metrolic\iscs.ini` |
+| Linux    | `/etc/Metrolic/iscs.ini` |
+
+若文件不存在或必要字段缺失，应用会回退到内置默认地址。
+
+### Windows
+```powershell
+New-Item -ItemType Directory -Force -Path C:\Metrolic
+Copy-Item iscs.ini C:\Metrolic\iscs.ini
+```
+
+### Linux（Ubuntu 等）
+```bash
+sudo mkdir -p /etc/Metrolic
+sudo cp iscs.ini /etc/Metrolic/iscs.ini
+sudo chmod 644 /etc/Metrolic/iscs.ini
+```
+
+配置字段说明见 [`iscs.ini`](iscs.ini) 内注释（`protocol` / `host` / `port` / `path` / `projectId` / `stationId` / 分屏配置）。
+
+## 运行应用
+```bash
+npm start
+```
+
+## 构建应用
+
+### Windows（NSIS 安装包）
+```bash
+npm run build:win
+# 或 npm run build（默认使用 build 配置）
+```
+
+### Linux / Ubuntu（deb + AppImage）
+```bash
+npm run build:linux
+```
+
+构建产物输出到 [`dist`](dist) 目录：
+- `Tianjin Metro-1.0.0.deb` — Debian/Ubuntu 安装包
+- `Tianjin Metro-1.0.0.AppImage` — 免安装可直接运行的镜像
+
+> 注意：如需在 Windows 上交叉编译 Linux 包，需要 Docker 环境（electron-builder 支持）。推荐在 Ubuntu 机器上直接执行 `npm run build:linux`，依赖最少、最稳定。
+
+### 安装运行（Ubuntu）
+```bash
+# 方式一：deb 安装
+sudo dpkg -i "Tianjin Metro-1.0.0.deb"
+# 安装依赖（若提示缺少依赖）
+sudo apt-get install -f
+# 安装后从应用菜单启动，或命令行：
+/opt/Tianjin Metro/tianjin-metro
+
+# 方式二：AppImage 直接运行
+chmod +x "Tianjin Metro-1.0.0.AppImage"
+./"Tianjin Metro-1.0.0.AppImage"
+```
+
+## 桌面快捷方式（Linux）
+
+### 方式一：自动（deb 安装后，推荐）
+通过 `deb` 安装后，**首次启动应用时会自动在桌面创建快捷方式**（见 [`index.js`](index.js) 的 `createDesktopShortcut`），同时注册系统菜单入口。双击桌面图标即可启动。
+
+> 首次双击 `.desktop` 文件时，部分桌面环境（如 GNOME）会询问是否「信任/允许启动」，请选择允许。
+
+### 方式二：手动脚本（适用 AppImage）
+项目提供 [`scripts/create-shortcut.sh`](scripts/create-shortcut.sh)，可一键在桌面和系统菜单创建快捷方式（仅处理当前用户，无需 sudo）：
+
+```bash
+# 自动探测 AppImage 或已安装二进制
+chmod +x scripts/create-shortcut.sh
+./scripts/create-shortcut.sh
+
+# 或显式指定 AppImage 路径
+./scripts/create-shortcut.sh "Tianjin Metro-1.0.0.AppImage"
+```
+
+脚本会：
+- 在 `~/Desktop`（或中文系统的 `~/桌面`）创建 `.desktop` 快捷方式
+- 在 `~/.local/share/applications` 注册应用菜单入口
+- 自动给 AppImage 与 `.desktop` 添加可执行权限
+- 刷新桌面数据库（若可用）
+
+### 打包脚本一览
+| 命令 | 说明 |
+| ---- | ---- |
+| `npm start` | 开发态运行（跨平台） |
+| `npm run start:win` | Windows 下运行（设置 UTF-8 编码） |
+| `npm run build` | 按 `build` 配置打包（默认 Windows） |
+| `npm run build:win` | 仅打包 Windows NSIS 安装包 |
+| `npm run build:linux` | 仅打包 Linux deb + AppImage |
+| `npm run package:dir` | 仅解包 Windows 目录（调试用） |
+
+## 快捷键
+- `F12` / `Ctrl+Shift+I`：切换开发者工具
+- `Ctrl+Shift+R`：清理缓存并刷新
+- `Ctrl+Shift+Delete`：全局清理缓存并刷新所有窗口
+
+## 项目结构
+- [`index.js`](index.js) — Electron 主进程逻辑（窗口、配置、MAC、分屏）
+- [`preload.js`](preload.js) — 预加载脚本（暴露关闭应用、清理缓存能力到渲染层）
+- [`iscs.ini`](iscs.ini) — 外部配置文件模板
+- [`build/icon.png`](build/icon.png) — Linux 打包图标
+
+## 许可证
+本项目采用 MIT 许可证，请查看项目中的 LICENSE 文件了解详细条款。
+
+## 贡献
+欢迎提交 Issue 和 Pull Request！请遵循项目代码规范并确保代码质量。

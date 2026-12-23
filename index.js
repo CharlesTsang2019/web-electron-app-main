@@ -1,0 +1,818 @@
+// index.js
+
+// ------------------------------------------------------------
+// 关闭 Electron 安全警告
+// 本应用为受控内网部署，从固定的内网 HTTP 服务器加载页面（协议由 iscs.ini
+// 配置，当前为 http）。Electron 在开发态会针对“不安全资源（http://）”
+// 与“未设置/含 unsafe-eval 的 Content-Security-Policy”打印安全警告。
+// 由于加载的是第三方 Web 应用，无法在此侧完全整改，且打包后本警告本就
+// 不再显示，这里通过环境变量统一关闭，保持开发态控制台干净。
+// 注意：必须在 require('electron') 之前设置，renderer 进程会继承该变量。
+// ------------------------------------------------------------
+process.env.ELECTRON_DISABLE_SECURITY_WARNINGS = 'true';
+
+const { app, BrowserWindow, ipcMain, session, globalShortcut, screen } = require('electron');
+
+// ---------------- GPU 硬件加速 ----------------
+// 组态图包含大量 SVG/Canvas 渲染。部分环境下 Electron 会命中 Chromium 的 GPU
+// 黑名单（老旧驱动/虚拟显卡等）自动回退到软件渲染，表现为切换组态图明显卡顿，
+// 而 Chrome 因策略不同仍走硬件加速。这里强制启用 GPU 硬件加速与 GPU 光栅化，
+// 使渲染行为与 Chrome 对齐。必须在 app ready 之前设置。
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+
+// ============================================================
+// 配置相关
+// ------------------------------------------------------------
+// 外部配置文件固定路径（按操作系统区分）：
+//   Windows: C:\Metrolic\iscs.ini
+//   Linux  : /etc/Metrolic/iscs.ini   （Ubuntu 等）
+//   macOS  : /etc/Metrolic/iscs.ini
+// 字段缺失或文件不存在时，回退到下方默认 URL，保证应用可正常启动。
+// 配置字段：protocol / host / port / path / projectId
+// ============================================================
+const CONFIG_PATH = process.platform === 'win32'
+  ? 'C:\\Metrolic\\iscs.ini'
+  : '/etc/Metrolic/iscs.ini';
+const DEFAULT_URL = 'http://10.140.100.1:31800/web/metro/login?projectId=29c3abf1-d585-4731-b92f-46f8fed67f75';
+
+// 轻量 INI 解析器：支持注释行（# / ;）、section、key=value，无第三方依赖
+function parseIni (content) {
+  const result = {};
+  const lines = content.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    // 跳过空行与注释
+    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
+    // 跳过 section 行（如 [App]），本项目只需 key/value
+    if (line.startsWith('[') && line.endsWith(']')) continue;
+    const eqIndex = line.indexOf('=');
+    if (eqIndex === -1) continue;
+    const key = line.slice(0, eqIndex).trim();
+    const value = line.slice(eqIndex + 1).trim();
+    if (key) result[key] = value;
+  }
+  return result;
+}
+
+// 读取外部配置并拼接登录页 URL；失败则回退默认 URL
+function getAppConfig () {
+  try {
+    if (!fs.existsSync(CONFIG_PATH)) {
+      console.warn(`[配置] 未找到配置文件 ${CONFIG_PATH}，使用默认地址。`);
+      return DEFAULT_URL;
+    }
+
+    const content = fs.readFileSync(CONFIG_PATH, 'utf-8');
+    const config = parseIni(content);
+    const { protocol, host, port, path: urlPath, projectId } = config;
+
+    // 校验必要字段是否齐全
+    const missing = [protocol, host, port, urlPath, projectId].some(v => v === undefined || v === '');
+    if (missing) {
+      console.warn('[配置] 配置文件字段不完整，使用默认地址。', config);
+      return DEFAULT_URL;
+    }
+
+    const url = `${protocol}://${host}:${port}${urlPath}?projectId=${projectId}`;
+    console.log(`[配置] 已加载配置文件，登录地址：${url}`);
+    return url;
+  } catch (error) {
+    console.error('[配置] 读取配置文件失败，使用默认地址。', error);
+    return DEFAULT_URL;
+  }
+}
+
+// ============================================================
+// 本机 MAC 地址
+// ------------------------------------------------------------
+// 项目本身是 Web 端，无法在浏览器内拿到 MAC，因此由 Electron 主进程
+// 获取后写入页面 localStorage（Application），供登录接口直接读取。
+// ============================================================
+// localStorage 存储的键名，前端可用 localStorage.getItem('mac') 读取
+const MAC_STORAGE_KEY = 'mac';
+// stationId 在 localStorage 中的键名，前端可用 localStorage.getItem('stationId') 读取
+const STATIONID_STORAGE_KEY = 'stationId';
+// stationId 未配置时的默认值（0 = 中心）
+const DEFAULT_STATION_ID = '0';
+
+// 将 MAC 地址统一格式化为大写、用连字符（-）分隔
+// 例：os 返回 "1c:66:6d:90:c8:ea" -> "1C-66-6D-90-C8-EA"（符合后端登录接口要求）
+function formatMac (mac) {
+  if (!mac) return mac;
+  return mac.toUpperCase().replace(/:/g, '-');
+}
+
+// 获取本机物理网卡 MAC 地址
+// 规则：取第一个非内部、非虚拟的物理网卡 IPv4/IPv6 地址对应的 mac；
+//      多个候选时优先按网卡名称匹配物理网卡（以太网/Wi-Fi），匹配不到才取第一个候选
+// 结果在进程内缓存（cachedMac）：应用运行期间网卡状态可能变化（VPN 拨号、网卡禁用/
+// 启用、Wi-Fi 重连等），若每次页面加载都重新枚举，可能前后选中不同网卡，导致
+// “第一次登录正常、退出再登录 MAC 不一致”。缓存后整个会话内 MAC 保持稳定，
+// 重启应用才会重新获取（与“重启后恢复正常”的实际表现一致）。
+let cachedMac = null;
+function getMacAddress () {
+  // 已获取过则直接返回缓存（获取失败返回 null 时不缓存，下次调用会重试）
+  if (cachedMac !== null) return cachedMac;
+  try {
+    const interfaces = os.networkInterfaces();
+    const virtualPrefix = ['VMware', 'VirtualBox', 'vEthernet', 'vbox', 'docker', 'WSL', 'Tunnel', 'Loopback'];
+    // 先收集所有候选网卡
+    const candidates = [];
+    for (const [name, addrs] of Object.entries(interfaces)) {
+      if (!addrs) continue;
+      // 排除明显虚拟网卡
+      if (virtualPrefix.some(p => name.toLowerCase().includes(p.toLowerCase()))) continue;
+      for (const addr of addrs) {
+        // 排除内部回环、未启用；取有 mac 且非 00:00:00... 的地址
+        if (addr.internal) continue;
+        if (!addr.mac || addr.mac === '00:00:00:00:00:00') continue;
+        candidates.push({ name, mac: addr.mac });
+        break; // 每个网卡只取第一个有效地址
+      }
+    }
+    if (candidates.length > 0) {
+      // 多网卡时打印全部候选，便于排查“选错网卡”问题
+      if (candidates.length > 1) {
+        console.log(`[MAC] 共 ${candidates.length} 个候选网卡：${candidates.map(c => `${c.name}=${formatMac(c.mac)}`).join('，')}`);
+      }
+      // 优先选物理网卡：
+      //   Windows: 名称含 ethernet/以太网/wi-fi/无线/lan
+      //   Linux  : 以太网为 eth*/enp*/ens*/eno*/enx*，无线为 wlan*/wlp*/wls*
+      const preferred = candidates.find(c =>
+        /ethernet|以太网|wi-?fi|无线|^lan|^eth[0-9]|^en[opxs]|^wl[anps]/i.test(c.name));
+      const mac = formatMac((preferred || candidates[0]).mac);
+      console.log(`[MAC] 命中网卡：${(preferred || candidates[0]).name}，MAC：${mac}（进程内缓存，本会话固定）`);
+      cachedMac = mac;
+      return mac;
+    }
+    // 兜底：忽略虚拟网卡过滤，返回任意一个有效 mac
+    for (const addrs of Object.values(interfaces)) {
+      if (!addrs) continue;
+      for (const addr of addrs) {
+        if (!addr.internal && addr.mac && addr.mac !== '00:00:00:00:00:00') {
+          const mac = formatMac(addr.mac);
+          console.log(`[MAC] 兜底获取 MAC：${mac}（进程内缓存，本会话固定）`);
+          cachedMac = mac;
+          return mac;
+        }
+      }
+    }
+    console.warn('[MAC] 未找到有效的物理网卡 MAC 地址');
+    return null;
+  } catch (error) {
+    console.error('[MAC] 获取 MAC 地址失败：', error);
+    return null;
+  }
+}
+
+// ============================================================
+// 车站配置 stationId
+// ------------------------------------------------------------
+// 从 C:\Metrolic\iscs.ini 读取，0 为中心，从 1 开始为车站，可为多个。
+// 返回字符串数组，例如 ['0'] 或 ['1','2','3']；读取失败回退默认值 ['0']。
+// ============================================================
+function getStationIds () {
+  try {
+    if (!fs.existsSync(CONFIG_PATH)) {
+      console.warn(`[Station] 未找到配置文件 ${CONFIG_PATH}，使用默认值 [${DEFAULT_STATION_ID}]。`);
+      return [DEFAULT_STATION_ID];
+    }
+
+    const content = fs.readFileSync(CONFIG_PATH, 'utf-8');
+    const config = parseIni(content);
+    const raw = config.stationId;
+
+    if (raw === undefined || raw === '') {
+      console.warn(`[Station] 配置文件缺少 stationId 字段，使用默认值 [${DEFAULT_STATION_ID}]。`);
+      return [DEFAULT_STATION_ID];
+    }
+
+    // 按逗号（中英文均可）分隔，去空格，去重，过滤空值
+    const ids = raw.split(/[,，]/)
+      .map(s => s.trim())
+      .filter(s => s !== '');
+
+    if (ids.length === 0) {
+      console.warn('[Station] stationId 解析后为空，使用默认值。');
+      return [DEFAULT_STATION_ID];
+    }
+
+    console.log(`[Station] 已加载 stationId：${ids.join(',')}`);
+    return ids;
+  } catch (error) {
+    console.error('[Station] 读取 stationId 失败，使用默认值。', error);
+    return [DEFAULT_STATION_ID];
+  }
+}
+
+// ============================================================
+// 分屏配置 Screen
+// ------------------------------------------------------------
+// 启动流程：
+//   1. 程序只先在主显示器打开"登录页"（getAppConfig 拼接的地址）。
+//   2. 主窗口一旦检测到登录成功（URL 离开登录页），即为其余显示器
+//      各开一个窗口，直接加载主窗口当前（登录成功跳转后）的地址。
+//   3. 所有窗口共用同一 session 的 Cookie，免重复登录、数据只有一份。
+// 字段：
+//   multiScreen          = 是否开启分屏（多显示器时登录成功后各屏各开窗口）
+//   width                = 窗口宽，默认 1920（1080p）
+//   height               = 窗口高，默认 1080
+//   fullscreen           = true 时占满该显示器，忽略 width/height
+//   clearCacheOnStartup  = 启动时是否清空 HTTP 缓存，默认 false。
+//                          注意：组态图（SVG/图片/JS）依赖磁盘缓存加速二次加载，
+//                          频繁清缓存会导致切换组态图变慢，如无必要请保持 false；
+//                          需要强制刷新前端资源时，可临时改为 true 或使用快捷键
+//                          Ctrl+Shift+R / CommandOrControl+Shift+Delete 手动清理。
+// ============================================================
+const DEFAULT_SCREEN_CONFIG = {
+  multiScreen: true,
+  width: 1920,
+  height: 1080,
+  fullscreen: true,
+  clearCacheOnStartup: false
+};
+
+function parseBool (value, fallback) {
+  if (value === undefined || value === '') return fallback;
+  return ['true', '1', 'yes', 'on'].includes(value.toLowerCase());
+}
+
+function getScreenConfig () {
+  // 默认值
+  const cfg = {
+    multiScreen: DEFAULT_SCREEN_CONFIG.multiScreen,
+    width: DEFAULT_SCREEN_CONFIG.width,
+    height: DEFAULT_SCREEN_CONFIG.height,
+    fullscreen: DEFAULT_SCREEN_CONFIG.fullscreen,
+    clearCacheOnStartup: DEFAULT_SCREEN_CONFIG.clearCacheOnStartup
+  };
+
+  try {
+    if (fs.existsSync(CONFIG_PATH)) {
+      const content = fs.readFileSync(CONFIG_PATH, 'utf-8');
+      const config = parseIni(content);
+      cfg.multiScreen = parseBool(config.multiScreen, cfg.multiScreen);
+      cfg.width = parseInt(config.width, 10) || cfg.width;
+      cfg.height = parseInt(config.height, 10) || cfg.height;
+      cfg.fullscreen = parseBool(config.fullscreen, cfg.fullscreen);
+      cfg.clearCacheOnStartup = parseBool(config.clearCacheOnStartup, cfg.clearCacheOnStartup);
+    } else {
+      console.warn(`[Screen] 未找到配置文件 ${CONFIG_PATH}，使用默认分屏配置。`);
+    }
+  } catch (error) {
+    console.error('[Screen] 读取分屏配置失败，使用默认配置。', error);
+  }
+
+  console.log(`[Screen] 已加载分屏配置：${JSON.stringify(cfg)}`);
+  return cfg;
+}
+
+// ============================================================
+// Linux 桌面快捷方式（.desktop）
+// ------------------------------------------------------------
+// deb 安装后系统菜单通常已自动注册入口，但桌面快捷方式需手动生成。
+// 这里在应用启动时（仅 Linux）自动在当前用户桌面创建/更新 .desktop
+// 文件，并赋予可执行权限，用户双击即可启动。
+// 同时也在 ~/.local/share/applications 生成一份，供系统菜单检索。
+// ============================================================
+function createDesktopShortcut () {
+  if (process.platform !== 'linux') return;
+
+  const APP_NAME = 'Tianjin Metro';
+  // 主可执行文件路径（deb 安装后为 /opt/Tianjin Metro/...，含空格）
+  const execPath = app.getPath('exe');
+  // Exec 字段含空格必须用引号包裹
+  const EXEC = `"${execPath}"`;
+
+  // 图标：优先用 deb 安装到系统的 hicolor 图标，其次按文件名（图标主题会自动检索）
+  const ICON_CANDIDATES = [
+    '/usr/share/icons/hicolor/512x512/apps/tianjin-metro.png',
+    'tianjin-metro' // 图标名形式，由桌面环境在主题目录中检索
+  ];
+  const ICON = ICON_CANDIDATES.find(c => c.startsWith('/') ? fs.existsSync(c) : true);
+
+  // 桌面目录：兼容英文 Desktop 与中文「桌面」
+  const home = os.homedir();
+  let desktopDir = path.join(home, 'Desktop');
+  if (!fs.existsSync(desktopDir) && fs.existsSync(path.join(home, '桌面'))) {
+    desktopDir = path.join(home, '桌面');
+  }
+  const appsDir = path.join(home, '.local', 'share', 'applications');
+
+  const desktopContent = `[Desktop Entry]
+Type=Application
+Name=${APP_NAME}
+Comment=天津地铁 ISCS 客户端
+Exec=${EXEC}
+Icon=${ICON}
+Terminal=false
+Categories=Utility;
+StartupNotify=true
+`;
+
+  try {
+    if (!fs.existsSync(appsDir)) {
+      fs.mkdirSync(appsDir, { recursive: true });
+    }
+
+    // 桌面目录存在才创建桌面快捷方式
+    if (fs.existsSync(desktopDir)) {
+      const desktopFile = path.join(desktopDir, `${APP_NAME}.desktop`);
+      fs.writeFileSync(desktopFile, desktopContent, 'utf-8');
+      fs.chmodSync(desktopFile, 0o755); // 桌面 .desktop 需可执行才会被信任
+      console.log(`[Shortcut] 已创建桌面快捷方式：${desktopFile}`);
+    }
+
+    // 系统菜单入口（可选，增强一致性）
+    const appShortcut = path.join(appsDir, `${APP_NAME}.desktop`);
+    fs.writeFileSync(appShortcut, desktopContent, 'utf-8');
+    fs.chmodSync(appShortcut, 0o755);
+    console.log(`[Shortcut] 已创建应用菜单入口：${appShortcut}`);
+  } catch (error) {
+    console.error('[Shortcut] 创建桌面快捷方式失败：', error);
+  }
+}
+
+// 清理缓存的函数
+// 增强版清理缓存的函数
+async function clearCache () {
+  try {
+    console.log('开始全面清理缓存...');
+
+    // 清理HTTP缓存（包括JS、CSS、图片等）
+    await session.defaultSession.clearCache();
+    console.log('HTTP缓存清理完成');
+
+    // 清理存储数据中的多种缓存类型
+    await session.defaultSession.clearStorageData({
+      storages: [
+        'cachestorage',   // Cache API（注意：Electron 合法值为 cachestorage，无下划线）
+        'serviceworkers', // Service Worker 缓存（注意：Electron 合法值为 serviceworkers，无下划线）
+        'filesystem'      // 文件系统
+      ]
+    });
+    console.log('存储数据清理完成');
+
+    // 清除所有会话的cookies（可选，如果需要保留登录状态则不清除）
+    // await session.defaultSession.clearStorageData({ storages: ['cookies'] });
+
+    // 清除所有session storage（可选）
+    // await session.defaultSession.clearStorageData({ storages: ['session_storage'] });
+
+    // 清除网站数据
+    const cookies = await session.defaultSession.cookies.get({});
+    for (const cookie of cookies) {
+      const url = `${cookie.secure ? 'https' : 'http'}://${cookie.domain}${cookie.path}`;
+      await session.defaultSession.cookies.remove(url, cookie.name);
+    }
+    console.log('Cookie清理完成');
+
+    console.log('缓存清理成功');
+    return true;
+  } catch (error) {
+    console.error('缓存清理失败:', error);
+    return false;
+  }
+}
+
+// 创建一个窗口
+// options:
+//   display    - 目标显示器（screen.Display），用于定位窗口到指定屏幕
+//   width      - 窗口宽
+//   height     - 窗口高
+//   fullscreen - 是否全屏占满该显示器
+//   url        - 要加载的地址（缺省时回退到 getAppConfig 登录页地址）
+// 同一进程内所有窗口共享 defaultSession，localStorage/Cookie/Application 数据统一一份。
+function createWindow (options) {
+  options = options || {};
+  const display = options.display;
+  const width = options.width || 1920;
+  const height = options.height || 1080;
+  const fullscreen = !!options.fullscreen;
+  const loadUrl = options.url || getAppConfig();
+
+  // 计算窗口在该显示器上的位置：全屏时直接用显示器坐标；非全屏则居中
+  let x, y;
+  if (display) {
+    if (fullscreen) {
+      x = display.bounds.x;
+      y = display.bounds.y;
+    } else {
+      x = display.bounds.x + Math.max(0, Math.floor((display.bounds.width - width) / 2));
+      y = display.bounds.y + Math.max(0, Math.floor((display.bounds.height - height) / 2));
+    }
+  }
+
+  const win = new BrowserWindow({
+    width,
+    height,
+    x,
+    y,
+    frame: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      nodeIntegration: false,
+      contextIsolation: true,
+      // 多屏场景下其余屏的窗口可能短时处于后台，Chromium 默认会对其渲染节流，
+      // 导致组态图切回前台时需重新光栅化而变慢；关闭节流保证各屏实时渲染
+      backgroundThrottling: false
+    }
+  })
+
+  // 全屏时占满该显示器
+  if (fullscreen) {
+    win.setFullScreen(true);
+  }
+
+  // 隐藏菜单栏
+  // win.setMenuBarVisibility(false)
+
+  // Load your URL here  
+  // 天津本地 metro 登录页
+  //   http://10.140.100.1:31800/web/metro/login?projectId=29c3abf1-d585-4731-b92f-46f8fed67f75
+  // 本地登录页 http://192.168.1.112:31800/web/metro/login?projectId=14701e1d-e577-49ba-81b8-10eef8a5afd0
+  win.loadURL(loadUrl)
+
+  // 注意：不要在这里自动 openDevTools！开着 DevTools 会显著拖慢组态图
+  // （大量 SVG/Canvas）的渲染与资源加载；如需调试，按 F12 或 Ctrl+Shift+I 手动打开
+
+  // ---------------- 加载诊断 ----------------
+  // 加载失败时记录原因（如服务器不可达、ERR_CONNECTION_REFUSED）
+  win.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
+    console.error(`[加载失败] code=${errorCode}，描述=${errorDescription}，URL=${validatedURL}`);
+  });
+
+  // ---------------- 客户端数据注入（MAC / stationId） ----------------
+  // 页面加载完成后，将本机 MAC 地址、车站ID 写入 localStorage（Application），供登录接口直接读取。
+  //
+  // 重要：除整页加载（did-finish-load）外，还监听 SPA 页内路由（did-navigate-in-page）。
+  // Web 端“退出登录”多为页内路由跳回登录页，期间前端常会清空 localStorage（连带清掉注入
+  // 的 mac），而页内跳转不会触发 did-finish-load —— 若只在该事件写入，就会出现“第一次
+  // 登录正常、退出再登录 MAC 为空/不对，必须重启应用”的问题。注入脚本按值比对、缺啥补
+  // 啥，幂等可重复调用；写入失败（常见为底层 leveldb 损坏/被锁导致 SecurityError）时，
+  // 自动清理本地存储并刷新重试
+  let writeRetryCount = 0;
+  const injectClientData = () => {
+    const url = win.webContents.getURL();
+    console.log(`[inject] 当前页面 URL：${url}`);
+
+    // localStorage 只能在 http/https 安全源访问；若页面加载失败变成 chrome-error:// 等内部页，
+    // 访问 localStorage 会抛 SecurityError，此时跳过写入并给出明确提示
+    if (!/^https?:\/\//i.test(url)) {
+      console.warn(`[localStorage] 当前页面非 http/https 源（${url}），很可能登录页未加载成功，已跳过写入。请检查网络/服务器是否可达。`);
+      return;
+    }
+
+    const mac = getMacAddress();
+    const stationIds = getStationIds();
+
+    // 多个车站ID用英文逗号拼接成字符串存入，例如 "1,2,3"；单个则为 "0" 或 "1"
+    const stationIdValue = stationIds.join(',');
+    // 同时存原始数组形式，前端可按需读取（stationId 为字符串、stationIds 为数组）
+    // 将所有要写入的数据打包成一个对象，整体 JSON.stringify 后传入页面执行，避免特殊字符破坏脚本
+    const payload = {
+      [MAC_STORAGE_KEY]: mac,
+      [STATIONID_STORAGE_KEY]: stationIdValue,
+      [`${STATIONID_STORAGE_KEY}List`]: JSON.stringify(stationIds)
+    };
+
+    // 计算当前页面的源，用于设置 Cookie（Cookie 走独立 SQLite 存储，与 localStorage 的 leveldb 解耦，最可靠）
+    let origin = '';
+    try { origin = new URL(url).origin; } catch (e) { origin = url; }
+
+    // ① 优先通过主进程 cookies API 写入（可靠通道，localStorage 被禁用时也不受影响）
+    const cookieSetters = Object.entries(payload).map(([key, value]) =>
+      session.defaultSession.cookies.set({
+        url: origin,
+        name: key,
+        value: String(value == null ? '' : value),
+        path: '/',
+        secure: /^https:/i.test(origin),
+        httpOnly: false
+      }).catch(e => console.error(`[Cookie] 设置 ${key} 失败：`, e))
+    );
+    Promise.all(cookieSetters).then(() => {
+      console.log(`[Cookie] 已通过主进程写入 ${Object.keys(payload).join('/')} 到 Cookie（可靠通道）`);
+    });
+
+    // ② 同时尝试写入 localStorage；若 localStorage 被禁用（SecurityError），则尝试从 cookie 兜底回填
+    //    逐项与现有值比对，仅写入缺失或不一致的键，保证重复调用幂等
+    const script = `
+      (() => {
+        const data = ${JSON.stringify(payload)};
+        let ok = true, errInfo = null, changed = [];
+        try {
+          for (const [k, v] of Object.entries(data)) {
+            if (localStorage.getItem(k) !== String(v)) {
+              localStorage.setItem(k, v);
+              changed.push(k);
+            }
+          }
+        } catch (e) {
+          ok = false;
+          errInfo = { name: e && e.name, message: e && e.message, stack: e && e.stack };
+          // localStorage 被禁用：尝试从 cookie 读取并回填（若此时仍可用）
+          try {
+            document.cookie.split(';').forEach(pair => {
+              const idx = pair.indexOf('=');
+              if (idx === -1) return;
+              const ck = pair.slice(0, idx).trim();
+              const cv = decodeURIComponent(pair.slice(idx + 1).trim());
+              if (Object.prototype.hasOwnProperty.call(data, ck)) {
+                try { localStorage.setItem(ck, cv); } catch (_) {}
+              }
+            });
+          } catch (_) {}
+        }
+        return Object.assign({ ok, changed }, errInfo || {});
+      })();
+    `;
+    win.webContents.executeJavaScript(script, true)
+      .then((result) => {
+        if (result && result.ok) {
+          writeRetryCount = 0; // 写入成功，重置重试计数
+          if (result.changed && result.changed.length > 0) {
+            console.log(`[注入] 已写入/修正 localStorage 键：${result.changed.join('/')}（mac=${mac}，stationId=${stationIdValue}）`);
+          } else {
+            console.log('[注入] localStorage 中 mac/stationId 均已存在且一致，无需重写');
+          }
+        } else {
+          console.error('[写入 localStorage 失败]：', result && (result.name + ': ' + result.message));
+          if (result && result.stack) console.error(result.stack);
+          console.warn('[localStorage] 该环境 localStorage 不可用，数据已通过 Cookie 兜底写入。');
+          // 仅重试一次，避免与 cookie 写入产生竞态导致死循环
+          if (writeRetryCount < 1) {
+            writeRetryCount++;
+            session.defaultSession.clearStorageData({ storages: ['localstorage'] })
+              .then(() => {
+                console.log(`[localStorage] 已清理本地存储，刷新页面重试（第 ${writeRetryCount} 次）`);
+                win.webContents.reload();
+              })
+              .catch(e => console.error('[localStorage] 清理本地存储失败：', e));
+          }
+        }
+      })
+      .catch((err) => {
+        // executeJavaScript 自身失败（脚本语法/无法注入/页面为错误页等）
+        console.error('[executeJavaScript 执行失败]（页面可能未正常加载）：', err);
+      });
+  };
+
+  // 整页加载完成后注入（首次启动、刷新、loadURL 均会触发）
+  win.webContents.on('did-finish-load', injectClientData);
+  // SPA 页内路由变化（典型：退出登录跳回登录页）后校验并补写，
+  // 防止前端清空 localStorage 导致再次登录时读到空 MAC
+  win.webContents.on('did-navigate-in-page', () => {
+    console.log('[inject] 检测到页内导航，校验 mac/stationId 是否需要补写');
+    injectClientData();
+  });
+
+  // 注册局部快捷键（只在当前窗口有焦点时生效）
+  win.webContents.on('before-input-event', (event, input) => {
+    // F12 或 Ctrl+Shift+I 切换开发者工具（DevTools）
+    if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
+      event.preventDefault();
+      if (win.webContents.isDevToolsOpened()) {
+        win.webContents.closeDevTools();
+      } else {
+        win.webContents.openDevTools({ mode: 'detach' });
+      }
+      return;
+    }
+
+    // Ctrl+Shift+R 快捷键清理缓存
+    if (input.control && input.shift && input.key.toLowerCase() === 'r') {
+      event.preventDefault();
+      console.log('检测到Ctrl+Shift+R快捷键，开始清理缓存');
+      clearCache().then(success => {
+        // 刷新页面以加载最新内容
+        if (success) {
+          win.webContents.reload();
+        }
+      });
+    }
+  });
+
+  return win;
+}
+
+// ============================================================
+// 启动主窗口并按分屏配置展开其余屏幕
+// ------------------------------------------------------------
+// 1. 在主显示器创建窗口，加载"登录页"（getAppConfig 地址）。
+// 2. 若 multiScreen=true 且存在多个显示器：监听主窗口导航，一旦检测到
+//    离开登录页（视为登录成功），即为其余显示器各开一个窗口，加载 homeUrl。
+// 3. 所有窗口共享同一 session 的 Cookie，免重复登录、数据只有一份。
+// ============================================================
+function createWindowOnScreen () {
+  const cfg = getScreenConfig();
+  const allDisplays = screen.getAllDisplays();
+  const loginUrl = getAppConfig();
+  const primaryDisplay = screen.getPrimaryDisplay();
+
+  console.log(`[Screen] 主显示器：(${Math.round(primaryDisplay.bounds.x)},${Math.round(primaryDisplay.bounds.y)} ${primaryDisplay.bounds.width}×${primaryDisplay.bounds.height})；共 ${allDisplays.length} 个显示器。`);
+
+  // 主窗口：加载登录页
+  const win = createWindow({
+    display: primaryDisplay,
+    width: cfg.width,
+    height: cfg.height,
+    fullscreen: cfg.fullscreen,
+    url: loginUrl
+  });
+
+  // 未开启分屏或仅一个显示器：登录前后都只有一个主窗口
+  if (!cfg.multiScreen || allDisplays.length <= 1) {
+    console.log('[Screen] 未开启分屏或仅一个显示器，保持单窗口。');
+    return;
+  }
+
+  // 登录页路径（用于判断是否仍在登录页），例如 /web/metro/login
+  let loginPath = '';
+  try { loginPath = new URL(loginUrl).pathname; } catch (e) { loginPath = loginUrl; }
+
+  // 已展开标记，避免重复展开
+  let expanded = false;
+  // 登出处理中标记，避免登出期间误触发展开
+  let loggingOut = false;
+
+  // 登出处理：任意窗口回到登录页时触发
+  //   - 关闭除主窗口外的所有窗口
+  //   - 主窗口重新加载登录页
+  //   - 重置展开标记，以便下次登录成功后再次展开
+  const handleLogout = () => {
+    if (loggingOut) return;
+    loggingOut = true;
+    console.log('[Screen] 检测到登出（回到登录页），开始回收其余屏窗口并重置主窗口。');
+
+    // 关闭除主窗口外的所有窗口
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (w !== win && !w.isDestroyed()) {
+        try { w.destroy(); } catch (e) { console.error('[Screen] 关闭其余窗口失败：', e); }
+      }
+    }
+
+    expanded = false; // 重置展开标记，便于下次登录成功后再展开
+
+    // 主窗口重新加载登录页（若已在登录页则不重复加载）
+    if (!win.isDestroyed()) {
+      const cur = win.webContents.getURL();
+      let curPath = '';
+      try { curPath = new URL(cur).pathname; } catch (e) { curPath = cur; }
+      if (curPath !== loginPath) {
+        console.log('[Screen] 主窗口加载回登录页。');
+        win.loadURL(loginUrl);
+      }
+    }
+
+    loggingOut = false;
+  };
+
+  // 给某个窗口绑定"导航监听"：
+  //   - 离开登录页（仅主窗口） -> 视为登录成功，展开其余屏
+  //   - 回到登录页（任意窗口） -> 视为登出，回收其余屏并重置主窗口
+  const bindNavigation = (browserWin, isPrimary) => {
+    const onNavigated = (event, navUrl) => {
+      let path = '';
+      try { path = new URL(navUrl).pathname; } catch (e) { path = navUrl; }
+      if (!path) return;
+
+      if (path === loginPath) {
+        // 任意窗口回到登录页 = 登出
+        console.log(`[Screen] 导航回到登录页 -> ${navUrl}`);
+        handleLogout();
+      } else if (isPrimary) {
+        // 仅主窗口离开登录页 = 登录成功，展开其余屏
+        console.log(`[Screen] 主窗口导航离开登录页 -> ${navUrl}`);
+        expandOtherDisplays(navUrl);
+      }
+    };
+    browserWin.webContents.on('did-navigate', onNavigated);
+    browserWin.webContents.on('did-navigate-in-page', onNavigated);
+
+    // 主窗口兜底：若加载完成后 URL 已不在登录页（如 Cookie 仍有效直接进入业务页），也展开
+    if (isPrimary) {
+      browserWin.webContents.on('did-finish-load', () => {
+        const cur = browserWin.webContents.getURL();
+        let path = '';
+        try { path = new URL(cur).pathname; } catch (e) { path = cur; }
+        if (path && path !== loginPath) {
+          console.log(`[Screen] did-finish-load 时主窗口已不在登录页 -> ${cur}`);
+          expandOtherDisplays(cur);
+        }
+      });
+    }
+  };
+
+  // 其余屏直接加载主窗口当前 URL（即登录成功后跳转的业务页地址），无需额外配置
+  const expandOtherDisplays = (currentUrl) => {
+    if (expanded || loggingOut) return;
+    expanded = true;
+    const targetUrl = currentUrl || win.webContents.getURL() || getAppConfig();
+    console.log(`[Screen] 检测到登录成功，开始为其余显示器展开窗口，加载：${targetUrl}`);
+
+    for (const display of allDisplays) {
+      // 跳过主显示器（主窗口已在上面创建）
+      if (display.id === primaryDisplay.id) continue;
+
+      console.log(`[Screen] 在显示器 #${display.id} 展开窗口：` +
+        `(${Math.round(display.bounds.x)},${Math.round(display.bounds.y)} ${display.bounds.width}×${display.bounds.height})`);
+
+      const sub = createWindow({
+        display,
+        width: cfg.width,
+        height: cfg.height,
+        fullscreen: cfg.fullscreen,
+        url: targetUrl
+      });
+      // 其余屏窗口同样监听登出（回到登录页）
+      bindNavigation(sub, false);
+    }
+  };
+
+  // 主窗口绑定导航监听
+  bindNavigation(win, true);
+}
+
+ipcMain.on('close-app', async (event) => {
+  const window = BrowserWindow.getFocusedWindow();
+  // 注意：关闭时不再清空 HTTP 缓存。组态图（SVG/图片/JS）依赖磁盘缓存加速
+  // 二次加载（与 Chrome 行为一致），每次退出都清空会导致下次启动/切换组态图
+  // 全部走网络重新拉取而变慢。需要清缓存请用快捷键 Ctrl+Shift+R /
+  // CommandOrControl+Shift+Delete，或配置 clearCacheOnStartup=true。
+  if (window) {
+    window.close();
+  }
+});
+
+// 添加清理缓存的IPC事件处理
+ipcMain.on('clear-cache', async (event) => {
+  const success = await clearCache();
+  if (success) {
+    event.reply('clear-cache-success');
+  } else {
+    event.reply('clear-cache-error');
+  }
+});
+
+// app.whenReady().then(createWindow)
+
+app.whenReady().then(async () => {
+  // 是否启动清缓存由配置 clearCacheOnStartup 控制（默认 false）：
+  // 组态图（SVG/图片/JS）依赖磁盘缓存加速二次加载，与 Chrome 行为一致，
+  // 每次启动都清空会导致切换组态图全部走网络重新拉取而变慢。
+  // 需要强制加载 web 端最新 JS/CSS 时，将 iscs.ini 中 clearCacheOnStartup
+  // 改为 true，或使用快捷键 Ctrl+Shift+R / CommandOrControl+Shift+Delete 手动清理。
+  const startupCfg = getScreenConfig();
+  if (startupCfg.clearCacheOnStartup) {
+    console.log('[启动] clearCacheOnStartup=true，开始清理上次启动遗留的缓存...');
+    await clearCache();
+    console.log('[启动] 缓存清理完成');
+  } else {
+    console.log('[启动] clearCacheOnStartup=false，保留磁盘缓存以加速组态图二次加载');
+  }
+
+  // Linux 下首次启动时自动创建桌面快捷方式（仅 Linux 生效）
+  createDesktopShortcut();
+
+  createWindowOnScreen();
+
+  // 注册全局快捷键（在任何应用窗口都能触发）
+  // 注意：全局快捷键可能会与系统或其他应用的快捷键冲突
+  const ret = globalShortcut.register('CommandOrControl+Shift+Delete', () => {
+    console.log('检测到全局快捷键CommandOrControl+Shift+Delete，开始清理缓存');
+    clearCache().then(success => {
+      // 刷新所有窗口
+      if (success) {
+        BrowserWindow.getAllWindows().forEach(window => {
+          window.webContents.reload();
+        });
+      }
+    });
+  });
+
+  if (!ret) {
+    console.log('全局快捷键注册失败');
+  }
+});
+
+// 当应用退出时，取消注册所有全局快捷键
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit()
+  }
+})
+
+app.on('activate', () => {
+  if (BrowserWindow.getAllWindows().length === 0) {
+    createWindowOnScreen()
+  }
+})
