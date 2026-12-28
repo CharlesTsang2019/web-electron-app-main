@@ -74,14 +74,13 @@ npm run build:linux
 
 #### 常见问题排查
 
-**① `Error [ERR_REQUIRE_ESM]: require() of ES Module .../node_modules/@noble/hashes/blake2.js ... not supported`**
-electron-builder 的 blockmap 模块用 CommonJS `require()` 加载 `@noble/hashes`，而该包 2.x 改成了纯 ESM，导致冲突。本项目已在 [`package.json`](package.json) 用 `overrides` 将其锁定到兼容的 **1.6.0**。只要**清理依赖后重新安装**即可解决：
+**① electron-builder 启动即崩：`Package subpath './blake2.js' is not defined by "exports" in .../@noble/hashes/package.json`，或 `ERR_REQUIRE_ESM ... @noble/hashes/blake2.js`**
+两者都出在 `@noble/hashes`：electron-builder 26.14–26.15 的 `app-builder-lib` 依赖该包 2.x（纯 ESM，`require()` 加载会报 `ERR_REQUIRE_ESM`），早期曾用 `overrides` 把它钉到 1.6.0；但 1.6.0 没有 `./blake2.js` 导出，于是换成上面的崩溃。自 electron-builder 26.16.0 起 `app-builder-lib` 已改为依赖 `@noble/hashes ^1.8.0`（重新提供 `./blake2.js`），本项目已删除该 `overrides` 并把 electron-builder 升到 `^26.18.0`。再遇到上述任一报错，说明本地还是旧的 `node_modules`/锁文件，按锁文件重装即可：
 ```bash
-rm -rf node_modules package-lock.json
-npm install
+rm -rf node_modules
+npm ci
 npm run build:linux
 ```
-> 若仍报错（旧 lockfile 残留），可强制重装：`npm install --force`。
 
 **② `Error: Cannot find module 'fs/promises'`**
 这是 **Node.js 版本过低**（< 14）的典型表现。本项目 [`index.js`](index.js) 本身未使用该模块，报错来自依赖。解决：按上面「① 安装 Node.js」升级到 Node 18+，重新 `npm install` 后再打包。

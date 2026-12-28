@@ -8,9 +8,6 @@
   "engines": {
     "node": ">=18.0.0"
   },
-  "overrides": {
-    "@noble/hashes": "1.6.0"
-  },
   "scripts": {
     "start": "electron .",
     "start:win": "chcp 65001 && set \"ELECTRON_RUN_AS_NODE=\" && electron .",
@@ -62,6 +59,6 @@
   },
   "devDependencies": {
     "electron": "^39.1.2",
-    "electron-builder": "^26.0.12"
+    "electron-builder": "^26.18.0"
   }
 }
