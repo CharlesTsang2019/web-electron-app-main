@@ -27,7 +27,7 @@ const { pathToFileURL } = require('url');
 
 // 开发环境 React 页面地址
 const DEV_URL =
-  "http://localhost:8001/web/metro/login?projectId=14701e1d-e577-49ba-81b8-10eef8a5afd0";
+  "http://localhost:8001/web/screen/index/metroMain/14701e1d-e577-49ba-81b8-10eef8a5afd0";
 
 // ============================================================
 // 配置相关
@@ -412,7 +412,8 @@ const PRINT_TEMP_STALE_MS = 24 * 60 * 60 * 1000;
 // 关闭预览后删除临时目录失败（如文件被短暂占用）时的重试次数与基础间隔
 const PRINT_TEMP_REMOVE_RETRIES = 5;
 const PRINT_TEMP_REMOVE_RETRY_MS = 500;
-// PDF 生成超时：来源窗口在生成期间被关闭等情况下 printToPDF 可能不返回，超时后释放 in-flight 锁
+// PDF 生成超时：调用方最多等待时长。超时只结束本次等待，不取消底层 printToPDF；
+// 底层任务未真正结束前仍保留任务锁（见 printTasks），避免重复启动第二个打印任务
 const PRINT_PDF_TIMEOUT_MS = 60 * 1000;
 // 预览窗口加载超时
 const PRINT_PREVIEW_LOAD_TIMEOUT_MS = 30 * 1000;
@@ -425,8 +426,10 @@ const PRINT_PDF_OPTIONS = {
   margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
   displayHeaderFooter: false
 };
-// in-flight 锁：按来源窗口的 webContents 记录“打印预览生成中”的窗口；不同窗口互不影响
-const printPreviewInFlight = new WeakSet();
+// 打印任务状态：按来源窗口的 webContents 记录尚未结束的底层 printToPDF 任务（不同窗口互不影响）。
+// 锁的生命周期跟随底层 printToPDF() Promise：只有其真正 resolve/reject 后才释放；
+// 调用方等待超时不会释放锁，避免底层任务仍在执行时再次启动第二个 printToPDF()
+const printTasks = new WeakMap();
 
 // 启动时清理上次异常退出遗留的打印临时目录：只处理 temp 下本应用前缀、且超过保留时长的目录
 function cleanupStalePrintTempDirs () {
@@ -493,19 +496,59 @@ function isTrustedPrintOrigin (frameUrl) {
   }
 }
 
-// 调用来源窗口 printToPDF 生成 PDF，并加超时保护
-function printSourceToPdf (webContents) {
+// 启动底层 printToPDF 任务并登记任务锁。同一来源存在尚未结束的底层任务时直接抛出错误，
+// 阻止重复启动。任务锁只在底层 Promise 真正 settle 后释放，超时不会提前释放
+function startPrintTask (webContents) {
+  if (printTasks.has(webContents)) {
+    throw new Error('打印预览失败：当前窗口的打印预览正在生成中，请稍候');
+  }
+  const task = { settled: false, timedOut: false, promise: null };
+  // 延迟到微任务再调用 printToPDF，使同步异常也转为 Promise rejection，统一走锁释放逻辑
+  const promise = Promise.resolve().then(() => webContents.printToPDF(PRINT_PDF_OPTIONS));
+  task.promise = promise;
+  printTasks.set(webContents, task);
+  // 只有底层 printToPDF Promise 真正完成/失败才释放锁；超时后晚到的结果/失败只记录并丢弃
+  promise.then(
+    () => {
+      releasePrintTask(webContents, task);
+      if (task.timedOut) {
+        console.warn('[Print] 等待超时后底层 PDF 生成才完成，结果已丢弃');
+      }
+    },
+    (error) => {
+      releasePrintTask(webContents, task);
+      if (task.timedOut) {
+        console.error('[Print] 等待超时后底层 PDF 生成失败：', error);
+      }
+    }
+  );
+  return task;
+}
+
+// 释放底层打印任务锁（幂等：仅当 Map 中仍是当前任务时删除）
+function releasePrintTask (webContents, task) {
+  task.settled = true;
+  if (printTasks.get(webContents) === task) {
+    printTasks.delete(webContents);
+  }
+}
+
+// 等待底层打印任务最多 timeoutMs 毫秒：超时只拒绝本次等待并标记已超时，
+// 不释放任务锁，也不假设 printToPDF 可取消
+function waitForPrintTask (task, timeoutMs) {
   let timer = null;
   const timeout = new Promise((resolve, reject) => {
-    timer = setTimeout(() => reject(new Error(`超过 ${PRINT_PDF_TIMEOUT_MS / 1000} 秒未完成`)), PRINT_PDF_TIMEOUT_MS);
+    timer = setTimeout(() => {
+      task.timedOut = true;
+      reject(new Error(`超过 ${timeoutMs / 1000} 秒未完成`));
+    }, timeoutMs);
   });
-  const printing = Promise.resolve().then(() => webContents.printToPDF(PRINT_PDF_OPTIONS));
-  return Promise.race([printing, timeout]).finally(() => clearTimeout(timer));
+  return Promise.race([task.promise, timeout]).finally(() => clearTimeout(timer));
 }
 
 // 创建预览窗口并加载本次生成的 PDF。加载完成 resolve(previewWin)；失败/超时/提前关闭时
 // 销毁窗口并 reject(Error)。预览窗口关闭（用户关闭、随来源窗口关闭、被销毁）即清理临时目录
-function createPrintPreviewWindow (sourceWin, pdfPath, tempDir, sourceTitle) {
+function createPrintPreviewWindow (sourceWin, pdfPath, cleanupTempDir, sourceTitle) {
   return new Promise((resolve, reject) => {
     const pdfUrl = pathToFileURL(pdfPath).href;
 
@@ -556,7 +599,13 @@ function createPrintPreviewWindow (sourceWin, pdfPath, tempDir, sourceTitle) {
       settled = true;
       clearTimeout(loadTimer);
       if (error) {
-        if (!previewWin.isDestroyed()) previewWin.destroy();
+        try {
+          if (!previewWin.isDestroyed()) previewWin.destroy();
+        } catch (destroyError) {
+          console.error('[Print] 销毁预览窗口失败：', destroyError);
+        }
+        // 正常由 closed 事件清理；这里再兜底一次（cleanupTempDir 幂等），销毁异常时也不遗留临时目录
+        cleanupTempDir();
         reject(error);
       } else {
         resolve(previewWin);
@@ -578,11 +627,27 @@ function createPrintPreviewWindow (sourceWin, pdfPath, tempDir, sourceTitle) {
     // Chromium 生成的 PDF 标题在某些页面会是带查询参数的 URL，不宜进入标题栏/任务栏
     previewWin.on('page-title-updated', (event) => event.preventDefault());
 
+    // 来源窗口关闭时主动销毁预览窗口（不同平台对 parent 联动关闭行为可能不同），
+    // 预览窗口销毁后走 closed 清理临时目录
+    const onSourceClosed = () => {
+      if (!previewWin.isDestroyed()) {
+        try {
+          previewWin.destroy();
+        } catch (error) {
+          console.error('[Print] 来源窗口关闭后销毁预览窗口失败：', error);
+        }
+      }
+    };
+
     // 无论以何种方式关闭（用户关闭、随 parent 关闭、destroy），都只清理本窗口对应的临时目录
     previewWin.on('closed', () => {
       settle(new Error('预览窗口在加载完成前已关闭'));
-      removePrintTempDir(tempDir);
+      if (!sourceWin.isDestroyed()) sourceWin.removeListener('closed', onSourceClosed);
+      cleanupTempDir();
     });
+    if (!sourceWin.isDestroyed()) {
+      sourceWin.once('closed', onSourceClosed);
+    }
 
     // 仅主框架的失败才算加载失败（PDF Viewer 内部还有插件子框架）；
     // ERR_ABORTED(-3) 不视为失败：Chromium 在 PDF Viewer 接管等场景会中断原导航
@@ -601,11 +666,15 @@ function createPrintPreviewWindow (sourceWin, pdfPath, tempDir, sourceTitle) {
       }
       settle();
     });
-    previewWin.loadURL(pdfUrl).catch((error) => {
-      if (!error || error.code !== 'ERR_ABORTED') {
-        settle(new Error(`预览窗口加载失败（${(error && error.message) || error}）`));
-      }
-    });
+    try {
+      previewWin.loadURL(pdfUrl).catch((error) => {
+        if (!error || error.code !== 'ERR_ABORTED') {
+          settle(new Error(`预览窗口加载失败（${(error && error.message) || error}）`));
+        }
+      });
+    } catch (error) {
+      settle(new Error(`预览窗口加载失败（${(error && error.message) || error}）`));
+    }
   });
 }
 
@@ -616,21 +685,25 @@ async function openPrintPreview (sourceWin) {
   if (!sourceContents || sourceContents.isDestroyed()) {
     throw new Error('打印预览失败：请求来源窗口不存在或已关闭');
   }
-  // 同一来源窗口同一时刻只允许一个打印任务，防止重复触发堆积多个 PDF 生成任务
-  if (printPreviewInFlight.has(sourceContents)) {
-    throw new Error('打印预览失败：当前窗口的打印预览正在生成中，请稍候');
-  }
-  printPreviewInFlight.add(sourceContents);
+  // 同一来源窗口同一时刻只允许一个底层 printToPDF 任务；任务锁在底层任务真正结束后才释放
+  const task = startPrintTask(sourceContents);
 
   let tempDir = null;
+  let tempDirCleaned = false;
+  // 幂等清理：同一任务的临时目录只由一个清理流程处理，重复调用忽略
+  const cleanupTempDir = () => {
+    if (tempDirCleaned || !tempDir) return;
+    tempDirCleaned = true;
+    removePrintTempDir(tempDir);
+  };
   // 预览窗口标题使用的来源页面标题（生成前取，页面标题可能在生成期间变化）
   let sourceTitle = '';
   try { sourceTitle = String(sourceContents.getTitle() || '').trim().slice(0, 100); } catch (error) { /* ignore */ }
   try {
-    // ① 生成 PDF
+    // ① 生成 PDF（等待超时只结束本次等待，底层任务锁保持到 printToPDF 真正结束）
     let pdfBuffer;
     try {
-      pdfBuffer = await printSourceToPdf(sourceContents);
+      pdfBuffer = await waitForPrintTask(task, PRINT_PDF_TIMEOUT_MS);
     } catch (error) {
       console.error('[Print] PDF 生成失败：', error);
       throw new Error(`打印预览失败：PDF 生成失败（${(error && error.message) || error}）`);
@@ -658,9 +731,14 @@ async function openPrintPreview (sourceWin) {
       throw new Error(`打印预览失败：写入临时文件失败（${(error && error.message) || error}）`);
     }
 
+    // 写入期间来源窗口已关闭/销毁：不再尝试对已销毁的窗口打开预览
+    if (sourceWin.isDestroyed() || sourceContents.isDestroyed()) {
+      throw new Error('打印预览失败：请求来源窗口在打开预览前已关闭');
+    }
+
     // ③ 打开预览窗口（加载失败时窗口内部已销毁并清理）
     try {
-      await createPrintPreviewWindow(sourceWin, pdfPath, tempDir, sourceTitle);
+      await createPrintPreviewWindow(sourceWin, pdfPath, cleanupTempDir, sourceTitle);
     } catch (error) {
       console.error('[Print] 预览窗口未能打开：', (error && error.message) || error);
       throw new Error(`打印预览失败：${(error && error.message) || error}`);
@@ -669,11 +747,10 @@ async function openPrintPreview (sourceWin) {
     return { ok: true };
   } catch (error) {
     // 失败分支统一清理：预览窗口未建立或已销毁时，回收可能已创建的临时目录
-    if (tempDir) removePrintTempDir(tempDir);
+    cleanupTempDir();
     throw error;
-  } finally {
-    printPreviewInFlight.delete(sourceContents);
   }
+  // 注意：不在 finally 中释放任务锁；任务锁在底层 printToPDF Promise settle 后释放
 }
 
 // 创建一个窗口

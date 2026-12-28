@@ -11,7 +11,7 @@
 - 自动获取本机 MAC 地址写入页面，供登录接口读取
 
 ## 安装指南
-1. 确保已安装 [Node.js](https://nodejs.org)（建议 18 LTS 或以上）和 [npm](https://www.npmjs.com/)
+1. 确保已安装 [Node.js](https://nodejs.org)（要求 22.12.0 或以上，推荐 Node.js 22 LTS）和 [npm](https://www.npmjs.com/)
 2. 进入项目目录并安装依赖
    ```bash
    cd web-electron-app
@@ -21,7 +21,7 @@
 ### Ubuntu 环境准备（打包前必装）
 在 Ubuntu 上执行 `npm run build:linux` 前，需要先安装 Node.js/npm 及 electron-builder 打包所需的系统依赖。
 
-> ⚠️ **版本要求**：本项目依赖 electron-builder 26 + Electron 45，要求 **Node.js ≥ 18**。
+> ⚠️ **版本要求**：本项目依赖 electron-builder 26 + Electron 45，要求 **Node.js ≥ 22.12.0**（推荐 Node.js 22 LTS）。
 > 若出现 `Error: Cannot find module 'fs/promises'`，说明当前 Node 版本过低（< 14），请按下方步骤升级。
 
 **① 安装 Node.js + npm**（**不要**直接用 `apt install nodejs`，Ubuntu 仓库自带版本往往过旧）。
@@ -30,17 +30,17 @@
 ```bash
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash
 # 重新打开终端或 source 配置后：
-nvm install 18        # 安装 Node 18 LTS
-nvm use 18
-node -v               # 确认 v18.x.x（npm 随 Node 一并安装）
+nvm install 22        # 安装 Node 22 LTS（需 ≥ 22.12.0）
+nvm use 22
+node -v               # 确认 v22.x.x（≥ 22.12.0；npm 随 Node 一并安装）
 npm -v
 ```
 
 推荐方式 B：**NodeSource**（系统级安装）：
 ```bash
-curl -fsSL https://deb.nodesource.com/setup_18.x | sudo -E bash -
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt-get install -y nodejs
-node -v               # 确认 v18.x.x
+node -v               # 确认 v22.x.x（≥ 22.12.0）
 ```
 
 **② 安装打包系统依赖**（生成 deb/AppImage 需要）：
@@ -83,7 +83,7 @@ npm run build:linux
 ```
 
 **② `Error: Cannot find module 'fs/promises'`**
-这是 **Node.js 版本过低**（< 14）的典型表现。本项目 [`index.js`](index.js) 本身未使用该模块，报错来自依赖。解决：按上面「① 安装 Node.js」升级到 Node 18+，重新 `npm install` 后再打包。
+这是 **Node.js 版本过低**（< 14）的典型表现。本项目 [`index.js`](index.js) 本身未使用该模块，报错来自依赖。解决：按上面「① 安装 Node.js」升级到 Node 22.12.0+，重新 `npm install` 后再打包。
 
 **③ `npm install` 后没有下载到 Electron 二进制，或 `ELECTRON_SKIP_BINARY_DOWNLOAD` 不再生效**
 Electron 42 起，`electron` npm 包不再在 `npm install` 的 postinstall 阶段下载二进制，改为**首次运行时**下载（`npm start` / `npm run start:win` 或 `npx electron --version` 时；electron-builder 打包时也会按需下载 Electron 发行包）。`npm install` 后 `node_modules/electron/dist` 不存在属正常现象。默认从 GitHub Releases 下载；网络受限时可在命令行设置镜像环境变量（不要写进仓库文件）：
