@@ -23,6 +23,7 @@ app.commandLine.appendSwitch('enable-gpu-rasterization');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { pathToFileURL } = require('url');
 
 // 开发环境 React 页面地址
 const DEV_URL =
@@ -391,6 +392,290 @@ async function clearCache () {
   }
 }
 
+// ============================================================
+// 打印预览（Print Preview）
+// ------------------------------------------------------------
+// 流程：来源窗口 webContents.printToPDF() 生成 PDF → 写入系统临时目录下本次任务专属
+// 子目录（<temp>/tianjin-metro-print-XXXXXX/preview.pdf）→ 新建独立预览窗口加载该
+// PDF → 使用 Electron 内置 Chromium PDF Viewer 预览/打印/另存 → 预览窗口关闭后删除
+// 对应临时目录。PDF 只是临时中间产物，不写入桌面或业务目录。
+// 入口（两个入口汇聚到同一个 openPrintPreview(sourceWin)，目标窗口显式传入，
+// 不用 BrowserWindow.getFocusedWindow() 猜测来源）：
+//   ① 快捷键 Ctrl+P（macOS 为 Command+P），见 createWindow 中的 before-input-event
+//   ② Web API window.electronAPI.printPreview()，见 ipcMain.handle('print:preview')
+// ============================================================
+// 临时目录前缀（位于 app.getPath('temp') 下）。启动时只清理此前缀下、超过保留时长的残留目录
+const PRINT_TEMP_PREFIX = 'tianjin-metro-print-';
+// 残留临时目录保留时长：上次异常退出遗留的目录，超过该时间才在下次启动时清理
+// （保留一段时间，避免误删另一个正在运行的实例正在使用的目录）
+const PRINT_TEMP_STALE_MS = 24 * 60 * 60 * 1000;
+// 关闭预览后删除临时目录失败（如文件被短暂占用）时的重试次数与基础间隔
+const PRINT_TEMP_REMOVE_RETRIES = 5;
+const PRINT_TEMP_REMOVE_RETRY_MS = 500;
+// PDF 生成超时：来源窗口在生成期间被关闭等情况下 printToPDF 可能不返回，超时后释放 in-flight 锁
+const PRINT_PDF_TIMEOUT_MS = 60 * 1000;
+// 预览窗口加载超时
+const PRINT_PREVIEW_LOAD_TIMEOUT_MS = 30 * 1000;
+// 打印参数在主进程固定，不接受渲染进程传入（margins 单位为英寸；preferCSSPageSize 优先采用页面 @page 定义）
+const PRINT_PDF_OPTIONS = {
+  pageSize: 'A4',
+  landscape: false,
+  printBackground: true,
+  preferCSSPageSize: true,
+  margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 },
+  displayHeaderFooter: false
+};
+// in-flight 锁：按来源窗口的 webContents 记录“打印预览生成中”的窗口；不同窗口互不影响
+const printPreviewInFlight = new WeakSet();
+
+// 启动时清理上次异常退出遗留的打印临时目录：只处理 temp 下本应用前缀、且超过保留时长的目录
+function cleanupStalePrintTempDirs () {
+  const tempRoot = app.getPath('temp');
+  let names;
+  try {
+    names = fs.readdirSync(tempRoot);
+  } catch (error) {
+    console.error('[Print] 读取系统临时目录失败，跳过残留清理：', error);
+    return;
+  }
+  const now = Date.now();
+  for (const name of names) {
+    if (!name.startsWith(PRINT_TEMP_PREFIX)) continue;
+    const dirPath = path.join(tempRoot, name);
+    try {
+      const stat = fs.statSync(dirPath);
+      if (!stat.isDirectory() || now - stat.mtimeMs < PRINT_TEMP_STALE_MS) continue;
+      fs.rmSync(dirPath, { recursive: true, force: true });
+      console.log(`[Print] 已清理残留的打印临时目录：${dirPath}`);
+    } catch (error) {
+      console.error(`[Print] 清理残留打印临时目录失败：${dirPath}`, error);
+    }
+  }
+}
+
+// 删除某次打印任务的临时目录：幂等（recursive/force），失败时有界重试，只记录日志不抛出。
+// 先同步尝试一次（应用退出流程中 closed 事件之后没有机会再跑异步清理），失败再异步重试
+function removePrintTempDir (tempDir) {
+  const attempt = (retry) => {
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+      return true;
+    } catch (error) {
+      if (retry >= PRINT_TEMP_REMOVE_RETRIES) {
+        console.error(`[Print] 删除打印临时目录失败（留待下次启动清理）：${tempDir}`, error);
+        return false;
+      }
+      setTimeout(() => attempt(retry + 1), PRINT_TEMP_REMOVE_RETRY_MS * (retry + 1));
+      return false;
+    }
+  };
+  attempt(0);
+}
+
+// 打印预览快捷键判定：Windows/Linux 为 Ctrl+P，macOS 为 Command+P。
+// Shift、Alt 及另一侧主修饰键不得同时按下，避免与 Ctrl+Shift+P 等组合键冲突
+function isPrintPreviewShortcut (input) {
+  if (String(input.key || '').toLowerCase() !== 'p') return false;
+  const primary = process.platform === 'darwin' ? input.meta : input.control;
+  const other = process.platform === 'darwin' ? input.control : input.meta;
+  return !!primary && !other && !input.shift && !input.alt;
+}
+
+// 打印请求的可信来源：与登录地址（getAppConfig()，开发模式为 DEV_URL）同源的 http/https 页面。
+// 登录成功/登录失效的跳转都在应用同源内完成，因此不需要放宽；非 http/https 配置一律视为不可信
+function isTrustedPrintOrigin (frameUrl) {
+  try {
+    const appUrl = new URL(getAppConfig());
+    if (appUrl.protocol !== 'http:' && appUrl.protocol !== 'https:') return false;
+    return new URL(frameUrl).origin === appUrl.origin;
+  } catch (error) {
+    return false;
+  }
+}
+
+// 调用来源窗口 printToPDF 生成 PDF，并加超时保护
+function printSourceToPdf (webContents) {
+  let timer = null;
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(`超过 ${PRINT_PDF_TIMEOUT_MS / 1000} 秒未完成`)), PRINT_PDF_TIMEOUT_MS);
+  });
+  const printing = Promise.resolve().then(() => webContents.printToPDF(PRINT_PDF_OPTIONS));
+  return Promise.race([printing, timeout]).finally(() => clearTimeout(timer));
+}
+
+// 创建预览窗口并加载本次生成的 PDF。加载完成 resolve(previewWin)；失败/超时/提前关闭时
+// 销毁窗口并 reject(Error)。预览窗口关闭（用户关闭、随来源窗口关闭、被销毁）即清理临时目录
+function createPrintPreviewWindow (sourceWin, pdfPath, tempDir, sourceTitle) {
+  return new Promise((resolve, reject) => {
+    const pdfUrl = pathToFileURL(pdfPath).href;
+
+    // 默认 1200×900，不超过来源窗口所在显示器的工作区，并在该显示器上居中
+    let width = 1200;
+    let height = 900;
+    let x;
+    let y;
+    try {
+      const workArea = screen.getDisplayMatching(sourceWin.getBounds()).workArea;
+      width = Math.min(width, workArea.width);
+      height = Math.min(height, workArea.height);
+      x = workArea.x + Math.max(0, Math.floor((workArea.width - width) / 2));
+      y = workArea.y + Math.max(0, Math.floor((workArea.height - height) / 2));
+    } catch (error) {
+      console.warn('[Print] 获取显示器工作区失败，预览窗口使用默认位置：', error);
+    }
+
+    // 独立的安全窗口：保留系统标题栏与标准窗口按钮、可调整大小、不继承全屏；
+    // 无 preload、不开放 Node，仅使用 Electron 安全默认配置（内置 PDF Viewer 在该配置下可直接加载 PDF）。
+    // parent 指向来源窗口使预览始终位于其上方（全屏主窗口场景不被遮挡）；modal:false 不阻塞来源窗口
+    const previewWin = new BrowserWindow({
+      width,
+      height,
+      x,
+      y,
+      minWidth: 480,
+      minHeight: 360,
+      title: '打印预览',
+      show: false,
+      autoHideMenuBar: true,
+      parent: sourceWin,
+      modal: false,
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true
+      }
+    });
+
+    const previewContents = previewWin.webContents;
+    let settled = false;
+    const loadTimer = setTimeout(() => {
+      settle(new Error('预览窗口加载超时'));
+    }, PRINT_PREVIEW_LOAD_TIMEOUT_MS);
+    const settle = (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(loadTimer);
+      if (error) {
+        if (!previewWin.isDestroyed()) previewWin.destroy();
+        reject(error);
+      } else {
+        resolve(previewWin);
+      }
+    };
+
+    // 仅允许加载本次生成的本地 PDF：拦截页面内发起的其它导航（如 PDF 内的链接注释），
+    // 禁止 window.open 新开窗口与 <webview>
+    previewContents.on('will-navigate', (event, url) => {
+      if (url !== pdfUrl) {
+        console.warn(`[Print] 已拦截预览窗口的导航请求：${url}`);
+        event.preventDefault();
+      }
+    });
+    previewContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    previewContents.on('will-attach-webview', (event) => event.preventDefault());
+
+    // 窗口标题固定为“打印预览 - <来源页面标题>”，不采用 PDF Viewer 推送的标题：
+    // Chromium 生成的 PDF 标题在某些页面会是带查询参数的 URL，不宜进入标题栏/任务栏
+    previewWin.on('page-title-updated', (event) => event.preventDefault());
+
+    // 无论以何种方式关闭（用户关闭、随 parent 关闭、destroy），都只清理本窗口对应的临时目录
+    previewWin.on('closed', () => {
+      settle(new Error('预览窗口在加载完成前已关闭'));
+      removePrintTempDir(tempDir);
+    });
+
+    // 仅主框架的失败才算加载失败（PDF Viewer 内部还有插件子框架）；
+    // ERR_ABORTED(-3) 不视为失败：Chromium 在 PDF Viewer 接管等场景会中断原导航
+    previewContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      if (isMainFrame && errorCode !== -3) {
+        settle(new Error(`预览窗口加载失败（${errorCode} ${errorDescription}）`));
+      }
+    });
+    previewWin.once('ready-to-show', () => {
+      if (!previewWin.isDestroyed() && !previewWin.isVisible()) previewWin.show();
+    });
+    previewContents.on('did-finish-load', () => {
+      if (!previewWin.isDestroyed()) {
+        if (!previewWin.isVisible()) previewWin.show();
+        previewWin.setTitle(sourceTitle ? `打印预览 - ${sourceTitle}` : '打印预览');
+      }
+      settle();
+    });
+    previewWin.loadURL(pdfUrl).catch((error) => {
+      if (!error || error.code !== 'ERR_ABORTED') {
+        settle(new Error(`预览窗口加载失败（${(error && error.message) || error}）`));
+      }
+    });
+  });
+}
+
+// 统一打印业务函数：为 sourceWin 当前页面生成 PDF 并打开预览窗口。
+// 成功 resolve({ ok: true })；失败 reject(Error)，错误信息为可直接展示的中文说明
+async function openPrintPreview (sourceWin) {
+  const sourceContents = sourceWin && !sourceWin.isDestroyed() ? sourceWin.webContents : null;
+  if (!sourceContents || sourceContents.isDestroyed()) {
+    throw new Error('打印预览失败：请求来源窗口不存在或已关闭');
+  }
+  // 同一来源窗口同一时刻只允许一个打印任务，防止重复触发堆积多个 PDF 生成任务
+  if (printPreviewInFlight.has(sourceContents)) {
+    throw new Error('打印预览失败：当前窗口的打印预览正在生成中，请稍候');
+  }
+  printPreviewInFlight.add(sourceContents);
+
+  let tempDir = null;
+  // 预览窗口标题使用的来源页面标题（生成前取，页面标题可能在生成期间变化）
+  let sourceTitle = '';
+  try { sourceTitle = String(sourceContents.getTitle() || '').trim().slice(0, 100); } catch (error) { /* ignore */ }
+  try {
+    // ① 生成 PDF
+    let pdfBuffer;
+    try {
+      pdfBuffer = await printSourceToPdf(sourceContents);
+    } catch (error) {
+      console.error('[Print] PDF 生成失败：', error);
+      throw new Error(`打印预览失败：PDF 生成失败（${(error && error.message) || error}）`);
+    }
+    if (!pdfBuffer || pdfBuffer.length === 0) {
+      throw new Error('打印预览失败：PDF 生成结果为空');
+    }
+    // 生成期间来源窗口已关闭/销毁：放弃本次任务
+    if (sourceWin.isDestroyed() || sourceContents.isDestroyed()) {
+      throw new Error('打印预览失败：请求来源窗口在生成过程中已关闭');
+    }
+
+    // ② 写入本次任务专属临时目录（文件名固定，不接受外部路径），确认写入完整后再加载
+    let pdfPath;
+    try {
+      tempDir = await fs.promises.mkdtemp(path.join(app.getPath('temp'), PRINT_TEMP_PREFIX));
+      pdfPath = path.join(tempDir, 'preview.pdf');
+      await fs.promises.writeFile(pdfPath, pdfBuffer);
+      const written = await fs.promises.stat(pdfPath);
+      if (written.size !== pdfBuffer.length) {
+        throw new Error(`文件大小不符（${written.size}/${pdfBuffer.length}）`);
+      }
+    } catch (error) {
+      console.error('[Print] 写入临时 PDF 失败：', error);
+      throw new Error(`打印预览失败：写入临时文件失败（${(error && error.message) || error}）`);
+    }
+
+    // ③ 打开预览窗口（加载失败时窗口内部已销毁并清理）
+    try {
+      await createPrintPreviewWindow(sourceWin, pdfPath, tempDir, sourceTitle);
+    } catch (error) {
+      console.error('[Print] 预览窗口未能打开：', (error && error.message) || error);
+      throw new Error(`打印预览失败：${(error && error.message) || error}`);
+    }
+    console.log(`[Print] 打印预览已打开：${pdfPath}（${pdfBuffer.length} 字节）`);
+    return { ok: true };
+  } catch (error) {
+    // 失败分支统一清理：预览窗口未建立或已销毁时，回收可能已创建的临时目录
+    if (tempDir) removePrintTempDir(tempDir);
+    throw error;
+  } finally {
+    printPreviewInFlight.delete(sourceContents);
+  }
+}
+
 // 创建一个窗口
 // options:
 //   display    - 目标显示器（screen.Display），用于定位窗口到指定屏幕
@@ -607,6 +892,15 @@ function createWindow (options) {
         }
       });
     }
+
+    // Ctrl+P（macOS 为 Command+P）打开当前窗口的打印预览：只在 keyDown 且非自动重复时触发，
+    // 拦截默认行为后调用统一打印函数（使用本窗口闭包中的 win，而非全局焦点窗口）
+    if (input.type === 'keyDown' && !input.isAutoRepeat && isPrintPreviewShortcut(input)) {
+      event.preventDefault();
+      openPrintPreview(win).catch((error) => {
+        console.error('[Print] 快捷键触发打印预览失败：', (error && error.message) || error);
+      });
+    }
   });
 
   return win;
@@ -771,9 +1065,39 @@ ipcMain.on('clear-cache', async (event) => {
   }
 });
 
+// 打印预览 IPC：window.electronAPI.printPreview() → ipcRenderer.invoke('print:preview')
+// 安全校验：① 仅页面主框架 ② 来源属于可信应用 origin ③ 来源窗口存在且未销毁；不接受页面的任何入参
+ipcMain.handle('print:preview', async (event) => {
+  const sender = event.sender;
+  const mainFrame = sender && !sender.isDestroyed() ? sender.mainFrame : null;
+  const senderFrame = event.senderFrame;
+  if (!mainFrame || !senderFrame || senderFrame.isDestroyed()) {
+    throw new Error('打印预览失败：发起打印请求的页面框架已失效');
+  }
+  // senderFrame 与 mainFrame 为同一 WebFrameMain 时即主框架；保险起见再比对 frameTreeNodeId
+  const isMainFrame = senderFrame === mainFrame ||
+    (Number.isInteger(senderFrame.frameTreeNodeId) && senderFrame.frameTreeNodeId === mainFrame.frameTreeNodeId);
+  if (!isMainFrame) {
+    console.warn(`[Print] 已拒绝非主框架发起的打印预览请求：${senderFrame.url}`);
+    throw new Error('打印预览失败：仅允许页面主框架发起打印预览');
+  }
+  if (!isTrustedPrintOrigin(senderFrame.url)) {
+    console.warn(`[Print] 已拒绝不可信来源的打印预览请求：${senderFrame.url}`);
+    throw new Error('打印预览失败：请求来源不在可信应用范围内');
+  }
+  const sourceWin = BrowserWindow.fromWebContents(sender);
+  if (!sourceWin || sourceWin.isDestroyed()) {
+    throw new Error('打印预览失败：请求来源窗口不存在或已关闭');
+  }
+  return openPrintPreview(sourceWin);
+});
+
 // app.whenReady().then(createWindow)
 
 app.whenReady().then(async () => {
+  // 清理上次异常退出遗留的打印预览临时目录（仅本应用前缀且足够陈旧的目录）
+  cleanupStalePrintTempDirs();
+
   // 是否启动清缓存由配置 clearCacheOnStartup 控制（默认 false）：
   // 组态图（SVG/图片/JS）依赖磁盘缓存加速二次加载，与 Chrome 行为一致，
   // 每次启动都清空会导致切换组态图全部走网络重新拉取而变慢。
