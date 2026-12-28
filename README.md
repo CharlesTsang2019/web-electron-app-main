@@ -21,7 +21,7 @@
 ### Ubuntu 环境准备（打包前必装）
 在 Ubuntu 上执行 `npm run build:linux` 前，需要先安装 Node.js/npm 及 electron-builder 打包所需的系统依赖。
 
-> ⚠️ **版本要求**：本项目依赖 electron-builder 26 + Electron 39，要求 **Node.js ≥ 18**。
+> ⚠️ **版本要求**：本项目依赖 electron-builder 26 + Electron 45，要求 **Node.js ≥ 18**。
 > 若出现 `Error: Cannot find module 'fs/promises'`，说明当前 Node 版本过低（< 14），请按下方步骤升级。
 
 **① 安装 Node.js + npm**（**不要**直接用 `apt install nodejs`，Ubuntu 仓库自带版本往往过旧）。
@@ -85,6 +85,16 @@ npm run build:linux
 **② `Error: Cannot find module 'fs/promises'`**
 这是 **Node.js 版本过低**（< 14）的典型表现。本项目 [`index.js`](index.js) 本身未使用该模块，报错来自依赖。解决：按上面「① 安装 Node.js」升级到 Node 18+，重新 `npm install` 后再打包。
 
+**③ `npm install` 后没有下载到 Electron 二进制，或 `ELECTRON_SKIP_BINARY_DOWNLOAD` 不再生效**
+Electron 42 起，`electron` npm 包不再在 `npm install` 的 postinstall 阶段下载二进制，改为**首次运行时**下载（`npm start` / `npm run start:win` 或 `npx electron --version` 时；electron-builder 打包时也会按需下载 Electron 发行包）。`npm install` 后 `node_modules/electron/dist` 不存在属正常现象。默认从 GitHub Releases 下载；网络受限时可在命令行设置镜像环境变量（不要写进仓库文件）：
+```bash
+ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ npm run build:win
+```
+electron-builder 打包时还需下载 NSIS、win-codesign 等工具集（electron-userland/electron-builder-binaries）。若这部分下载超时或 ECONNRESET，可同时设置：
+```bash
+ELECTRON_BUILDER_BINARIES_MIRROR=https://npmmirror.com/mirrors/electron-builder-binaries/ npm run build:win
+```
+
 ## 配置文件部署（重要）
 应用启动时会从**固定路径**读取 `iscs.ini` 来加载登录页地址。路径按操作系统区分：
 
@@ -129,23 +139,23 @@ npm run build:linux
 ```
 
 构建产物输出到 [`dist`](dist) 目录：
-- `Tianjin Metro-1.0.0.deb` — Debian/Ubuntu 安装包
-- `Tianjin Metro-1.0.0.AppImage` — 免安装可直接运行的镜像
+- `Tianjin Metro-1.1.0.deb` — Debian/Ubuntu 安装包
+- `Tianjin Metro-1.1.0.AppImage` — 免安装可直接运行的镜像
 
 > 注意：如需在 Windows 上交叉编译 Linux 包，需要 Docker 环境（electron-builder 支持）。推荐在 Ubuntu 机器上直接执行 `npm run build:linux`，依赖最少、最稳定。
 
 ### 安装运行（Ubuntu）
 ```bash
 # 方式一：deb 安装
-sudo dpkg -i "Tianjin Metro-1.0.0.deb"
+sudo dpkg -i "Tianjin Metro-1.1.0.deb"
 # 安装依赖（若提示缺少依赖）
 sudo apt-get install -f
 # 安装后从应用菜单启动，或命令行：
 /opt/Tianjin Metro/tianjin-metro
 
 # 方式二：AppImage 直接运行
-chmod +x "Tianjin Metro-1.0.0.AppImage"
-./"Tianjin Metro-1.0.0.AppImage"
+chmod +x "Tianjin Metro-1.1.0.AppImage"
+./"Tianjin Metro-1.1.0.AppImage"
 ```
 
 ## 桌面快捷方式（Linux）
@@ -164,7 +174,7 @@ chmod +x scripts/create-shortcut.sh
 ./scripts/create-shortcut.sh
 
 # 或显式指定 AppImage 路径
-./scripts/create-shortcut.sh "Tianjin Metro-1.0.0.AppImage"
+./scripts/create-shortcut.sh "Tianjin Metro-1.1.0.AppImage"
 ```
 
 脚本会：
