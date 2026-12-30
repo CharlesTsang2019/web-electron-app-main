@@ -1,0 +1,18 @@
+electron-multiscreen-perf Stage 0A — runtime versions (captured 2026-12-30)
+
+task repo: G:\projects\githubs\web-electron-app-main
+base branch/commit: master @ 401e9c2565b3d074b316b5e27131dc3a82804718 (origin/master synced)
+task branch: feat/electron-multiscreen-perf
+repo package.json: version 1.1.0; devDependencies.electron ^45.8.2; electron-builder ^26.18.0; engines.node >=22.12.0
+installed electron package: node_modules/electron/package.json -> 45.8.2
+runtime process.versions (captured by an external probe script, probe-versions.js):
+  electron=45.8.2
+  chrome=156.0.8078.159
+  node=24.24.0
+  v8=15.6.75.113-electron.c7ba4130c1049e77
+host: win32 10.0.19045 (x64), logical cores=4
+probe command:
+  env -u ELECTRON_RUN_AS_NODE "<repo>/node_modules/electron/dist/electron.exe" probe-versions.js --user-data-dir=<temp>
+  (in Git Bash, ELECTRON_RUN_AS_NODE= still launches plain Node; use env -u)
+probe note: when launching an external script (not the app package), app.getVersion() returns the
+Electron version (45.8.2); the application version 1.1.0 above is read from package.json.

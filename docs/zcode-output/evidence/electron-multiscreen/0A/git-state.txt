@@ -1,0 +1,37 @@
+# electron-multiscreen-perf Stage 0A — git state captured 2026-12-30 (local session clock)
+
+## 1) mainPlatform (Web reference, read-only for this task)
+$ cd mainPlatform && git fetch origin
+(no output after filtering the SSH post-quantum warning lines)
+$ git status -sb
+## tianjin...origin/tianjin [ahead 21]
+$ git log -3 --oneline
+5988b4eae Merge branch 'feat/electron-print-bridge-hardening-fix1' into tianjin
+87abb8c62 fix(hub): 打印桥payload行结构不合法时整单拒绝(不再静默过滤坏行致打印出仅表头PDF,抽纯函数arePrintRowsValid并补单测)
+5c425aa74 Merge branch 'feat/electron-print-bridge-hardening' into tianjin
+$ git rev-parse HEAD
+5988b4eae037e607cffcc6b2d795e62c5c9a430e
+$ git rev-parse origin/tianjin
+721e2343ce8fec544169d9db58d0862bc69ef8d3
+$ git branch --show-current
+tianjin
+
+## 2) web-electron-app-main (task repo; base master@401e9c2, branch feat/electron-multiscreen-perf)
+$ cd web-electron-app-main && git fetch origin
+(no output after filtering the SSH post-quantum warning lines)
+$ git status -sb
+## feat/electron-multiscreen-perf
+$ git log -3 --oneline
+401e9c2 fix(electron): 统一 Node 版本要求并修复打印任务锁与开发地址
+035e36a chore(deps): 升级 Electron 39.8.10 → 45.8.2（Chromium 142 → 156），应用版本 1.0.0 → 1.1.0
+8af1edb build(deps): 移除 @noble/hashes override 并升级 electron-builder 至 ^26.18.0，修复打包启动崩溃
+$ git rev-parse HEAD
+401e9c2565b3d074b316b5e27131dc3a82804718
+$ git rev-parse origin/master
+401e9c2565b3d074b316b5e27131dc3a82804718
+$ git branch --show-current
+feat/electron-multiscreen-perf
+
+note: the Web facts quoted in the 0A reports are from the survey base tianjin@5c425aa74
+(see plan §3.5); the local tianjin branch is 21 commits ahead of origin/tianjin and was not
+modified by this batch.

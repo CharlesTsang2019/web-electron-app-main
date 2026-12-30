@@ -1,0 +1,64 @@
+[+   79ms] electron 45.8.2 chromium 156.0.8078.159
+[+   99ms] probe server port 14149
+[+  204ms] [B] did-start-loading [obj]| getURL()= | appPath=
+[+  205ms] [B] did-start-navigation [obj] http://127.0.0.1:14149/web/metro/login?projectId=abc false true 4 1| getURL()= | appPath=
+[+  361ms] [B] did-frame-navigate [obj] http://127.0.0.1:14149/web/metro/login?projectId=abc 200 OK true 4 1| getURL()=http://127.0.0.1:14149/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+  362ms] [B] did-navigate [obj] http://127.0.0.1:14149/web/metro/login?projectId=abc 200 OK| getURL()=http://127.0.0.1:14149/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+  362ms] [B]   >> APP-DECISION: handleLogout()
+[+  369ms] [B] dom-ready [obj]| getURL()=http://127.0.0.1:14149/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+  412ms] [B] did-finish-load [obj]| getURL()=http://127.0.0.1:14149/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+  413ms] [B]   >> late-same-tick did-finish-load listener FIRED
+[+  413ms] [B] loadURL promise resolved
+[+  414ms] [B] did-stop-loading [obj]| getURL()=http://127.0.0.1:14149/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+  670ms] [B] did-start-loading [obj]| getURL()=http://127.0.0.1:14149/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+  670ms] [B] did-start-navigation [obj] http://127.0.0.1:14149/screen/index/metroMain/abc true true 4 1| getURL()=http://127.0.0.1:14149/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+  671ms] [B] did-navigate-in-page [obj] http://127.0.0.1:14149/screen/index/metroMain/abc true 4 1| getURL()=http://127.0.0.1:14149/screen/index/metroMain/abc | appPath=/screen/index/metroMain/abc
+[+  672ms] [B]   >> APP-DECISION: expandOtherDisplays("http://127.0.0.1:14149/screen/index/metroMain/abc")  <== secondary screens load THIS
+[+  672ms] [B]   >> late-same-tick did-navigate-in-page listener FIRED
+[+  672ms] [B] did-stop-loading [obj]| getURL()=http://127.0.0.1:14149/screen/index/metroMain/abc | appPath=/screen/index/metroMain/abc
+[+ 1617ms] [C] --- loadURL to closed port on a window that already has a committed page ---
+[+ 1622ms] [B] did-start-loading [obj]| getURL()=http://127.0.0.1:14149/screen/index/metroMain/abc | appPath=/screen/index/metroMain/abc
+[+ 1623ms] [B] did-start-navigation [obj] http://127.0.0.1:1/web/metro/login?projectId=abc false true 4 8| getURL()=http://127.0.0.1:14149/screen/index/metroMain/abc | appPath=/screen/index/metroMain/abc
+[+ 1718ms] [B] did-fail-provisional-load [obj] -312 ERR_UNSAFE_PORT http://127.0.0.1:1/web/metro/login?projectId=abc true 5 4| getURL()=http://127.0.0.1:1/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+ 1719ms] [B] did-fail-load [obj] -312 ERR_UNSAFE_PORT http://127.0.0.1:1/web/metro/login?projectId=abc true 5 4| getURL()=http://127.0.0.1:1/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+ 1721ms] [B] dom-ready [obj]| getURL()=http://127.0.0.1:1/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+ 1723ms] [B] did-finish-load [obj]| getURL()=http://127.0.0.1:1/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+ 1723ms] [B]   >> late-same-tick did-finish-load listener FIRED
+[+ 1724ms] [C]   >> late-same-tick did-finish-load listener FIRED
+[+ 1724ms] [C] loadURL promise rejected ERR_UNSAFE_PORT ERR_UNSAFE_PORT (-312) loading 'http://127.0.0.1:1/web/metro/login?projectId=abc'
+[+ 1725ms] [B] did-stop-loading [obj]| getURL()=http://127.0.0.1:1/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+ 3234ms] [A] --- fresh window, loadURL to closed port (app start with server down) ---
+[+ 3253ms] [A] did-start-loading [obj]| getURL()= | appPath=
+[+ 3254ms] [A] did-start-navigation [obj] http://127.0.0.1:1/web/metro/login?projectId=abc false true 6 1| getURL()= | appPath=
+[+ 3269ms] [A] did-fail-provisional-load [obj] -312 ERR_UNSAFE_PORT http://127.0.0.1:1/web/metro/login?projectId=abc true 5 12| getURL()=http://127.0.0.1:1/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+ 3270ms] [A] did-fail-load [obj] -312 ERR_UNSAFE_PORT http://127.0.0.1:1/web/metro/login?projectId=abc true 5 12| getURL()=http://127.0.0.1:1/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+ 3271ms] [A] dom-ready [obj]| getURL()=http://127.0.0.1:1/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+ 3272ms] [A] did-finish-load [obj]| getURL()=http://127.0.0.1:1/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+ 3272ms] [A] loadURL promise rejected ERR_UNSAFE_PORT ERR_UNSAFE_PORT (-312) loading 'http://127.0.0.1:1/web/metro/login?projectId=abc'
+[+ 3273ms] [A] did-stop-loading [obj]| getURL()=http://127.0.0.1:1/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+ 4787ms] [A] final getURL()= http://127.0.0.1:1/web/metro/login?projectId=abc isLoading= false
+[+ 4788ms] [D] --- fresh window, unresolvable host ---
+[+ 4805ms] [D] did-start-loading [obj]| getURL()= | appPath=
+[+ 4806ms] [D] did-start-navigation [obj] http://no-such-host.invalid/web/metro/login?projectId=abc false true 7 1| getURL()= | appPath=
+[+16157ms] [D] did-fail-provisional-load [obj] -105 ERR_NAME_NOT_RESOLVED http://no-such-host.invalid/web/metro/login?projectId=abc true 5 16| getURL()=http://no-such-host.invalid/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+16158ms] [D] did-fail-load [obj] -105 ERR_NAME_NOT_RESOLVED http://no-such-host.invalid/web/metro/login?projectId=abc true 5 16| getURL()=http://no-such-host.invalid/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+16162ms] [D] dom-ready [obj]| getURL()=http://no-such-host.invalid/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+16163ms] [D] did-finish-load [obj]| getURL()=http://no-such-host.invalid/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+16164ms] [D] loadURL promise rejected ERR_NAME_NOT_RESOLVED ERR_NAME_NOT_RESOLVED (-105) loading 'http://no-such-host.invalid/web/metro/login?projectId=abc'
+[+16164ms] [D] did-stop-loading [obj]| getURL()=http://no-such-host.invalid/web/metro/login?projectId=abc | appPath=/web/metro/login
+[+17672ms] [D] final getURL()= http://no-such-host.invalid/web/metro/login?projectId=abc
+[+17673ms] [E] --- injectClientData-style script on the error pages of A and D ---
+[+17678ms] [E-A] result {"ok":false,"href":"chrome-error://chromewebdata/","name":"SecurityError","message":"Failed to read the 'localStorage' property from 'Window': Access is denied for this document."}
+[+17680ms] [E-D] result {"ok":false,"href":"chrome-error://chromewebdata/","name":"SecurityError","message":"Failed to read the 'localStorage' property from 'Window': Access is denied for this document."}
+[+17683ms] [F] --- fresh window, business url on closed port 14155 ---
+[+17706ms] [F] did-start-loading [obj]| getURL()= | appPath=
+[+17707ms] [F] did-start-navigation [obj] http://127.0.0.1:14155/screen/index/metroMain/abc false true 8 1| getURL()= | appPath=
+[+17725ms] [F] did-fail-provisional-load [obj] -102 ERR_CONNECTION_REFUSED http://127.0.0.1:14155/screen/index/metroMain/abc true 5 20| getURL()=http://127.0.0.1:14155/screen/index/metroMain/abc | appPath=/screen/index/metroMain/abc
+[+17726ms] [F] did-fail-load [obj] -102 ERR_CONNECTION_REFUSED http://127.0.0.1:14155/screen/index/metroMain/abc true 5 20| getURL()=http://127.0.0.1:14155/screen/index/metroMain/abc | appPath=/screen/index/metroMain/abc
+[+17727ms] [F] dom-ready [obj]| getURL()=http://127.0.0.1:14155/screen/index/metroMain/abc | appPath=/screen/index/metroMain/abc
+[+17727ms] [F] did-finish-load [obj]| getURL()=http://127.0.0.1:14155/screen/index/metroMain/abc | appPath=/screen/index/metroMain/abc
+[+17728ms] [F]   >> APP-DECISION(fallback): expandOtherDisplays("http://127.0.0.1:14155/screen/index/metroMain/abc")  <== secondary screens load THIS
+[+17728ms] [F] loadURL promise rejected ERR_CONNECTION_REFUSED ERR_CONNECTION_REFUSED (-102) loading 'http://127.0.0.1:14155/screen/index/metroMain/abc'
+[+17729ms] [F] did-stop-loading [obj]| getURL()=http://127.0.0.1:14155/screen/index/metroMain/abc | appPath=/screen/index/metroMain/abc
+[+19236ms] [F] final getURL()= http://127.0.0.1:14155/screen/index/metroMain/abc
+[+19238ms] DONE
