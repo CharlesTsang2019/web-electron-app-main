@@ -25,6 +25,9 @@ const fs = require('fs');
 const os = require('os');
 const { pathToFileURL } = require('url');
 const { parseEnv } = require('util');
+// 0B：主框架导航状态机与注入数据/脚本纯逻辑（见 lib/，可脱离 Electron 单测）
+const { createNavState, onStartNavigation, onDidNavigate, onFailLoad, isPageFailed, classifyUrl } = require('./lib/nav-state');
+const { buildClientPayload, buildInjectScript } = require('./lib/client-data');
 
 // ============================================================
 // 开发环境 React 页面地址
@@ -188,10 +191,6 @@ function prewarmEntry (url) {
 // 项目本身是 Web 端，无法在浏览器内拿到 MAC，因此由 Electron 主进程
 // 获取后写入页面 localStorage（Application），供登录接口直接读取。
 // ============================================================
-// localStorage 存储的键名，前端可用 localStorage.getItem('mac') 读取
-const MAC_STORAGE_KEY = 'mac';
-// stationId 在 localStorage 中的键名，前端可用 localStorage.getItem('stationId') 读取
-const STATIONID_STORAGE_KEY = 'stationId';
 // stationId 未配置时的默认值（0 = 中心）
 const DEFAULT_STATION_ID = '0';
 
@@ -823,6 +822,51 @@ async function openPrintPreview (sourceWin) {
   // 注意：不在 finally 中释放任务锁；任务锁在底层 printToPDF Promise settle 后释放
 }
 
+// ============================================================
+// 主框架导航状态跟踪（0B F1/F8）
+// ------------------------------------------------------------
+// 记录每个 webContents 的主框架导航状态（状态机见 lib/nav-state.js），用于识别
+// "加载失败后停在错误页"：此时 getURL() 仍是原目标 http 地址、did-finish-load 也会
+// 触发，仅靠 URL 判断会把错误页当成登录页/业务页。状态在 injectClientData 与展开
+// 兜底处消费：失败状态不写 Cookie、不执行注入脚本、不展开、不清理共享存储。
+// did-fail-load 分流：主框架非 -3 记错误；主框架 -3（ERR_ABORTED 正常取消）与
+// 子框架失败只记警告。
+// ============================================================
+const navStates = new WeakMap();
+
+function attachNavTracker (webContents) {
+  const state = createNavState();
+  navStates.set(webContents, state);
+
+  // E45.8.2 起首参是 details 对象（url/isSameDocument/isMainFrame），位置参数已弃用
+  webContents.on('did-start-navigation', (event, details) => {
+    const d = details || {};
+    onStartNavigation(state, { isMainFrame: d.isMainFrame, isSameDocument: d.isSameDocument });
+  });
+  webContents.on('did-navigate', () => {
+    onDidNavigate(state);
+  });
+  webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (isMainFrame && errorCode === -3) {
+      console.warn(`[加载取消][主框架] ERR_ABORTED(-3)，URL=${urlForLog(validatedURL)}`);
+    } else if (isMainFrame) {
+      console.error(`[加载失败][主框架] code=${errorCode}，描述=${errorDescription}，URL=${urlForLog(validatedURL)}`);
+    } else {
+      console.warn(`[加载失败][子框架] code=${errorCode}，描述=${errorDescription}，URL=${urlForLog(validatedURL)}`);
+    }
+    onFailLoad(state, { isMainFrame: isMainFrame === true, errorCode, errorDescription });
+  });
+}
+
+// 本次主框架导航是否失败（错误页）；未跟踪的 webContents（如打印预览窗口）返回 false
+function isMainFrameLoadFailed (webContents) {
+  return isPageFailed(navStates.get(webContents));
+}
+
+// F2 收窄 ①：进程级闩锁——清共享 localStorage 整个运行期最多执行一次，
+// 之后的窗口只刷新自己（每窗口仍最多一次，writeRetryCount 语义不变）
+let storageClearDone = false;
+
 // 创建一个窗口
 // options:
 //   display    - 目标显示器（screen.Display），用于定位窗口到指定屏幕
@@ -837,7 +881,9 @@ function createWindow (options) {
   const width = options.width || 1920;
   const height = options.height || 1080;
   const fullscreen = !!options.fullscreen;
-  const loadUrl = options.url || getAppConfig();
+  // 登录地址取一次（F5 的 classifyUrl 判定与注入守卫都要用）；子窗口的 options.url 是业务地址
+  const loginUrl = getAppConfig();
+  const loadUrl = options.url || loginUrl;
 
   // 计算窗口在该显示器上的位置：全屏时直接用显示器坐标；非全屏则居中
   let x, y;
@@ -888,10 +934,8 @@ function createWindow (options) {
   // （大量 SVG/Canvas）的渲染与资源加载；如需调试，按 F12 或 Ctrl+Shift+I 手动打开
 
   // ---------------- 加载诊断 ----------------
-  // 加载失败时记录原因（如服务器不可达、ERR_CONNECTION_REFUSED）
-  win.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
-    console.error(`[加载失败] code=${errorCode}，描述=${errorDescription}，URL=${validatedURL}`);
-  });
+  // 主框架导航状态跟踪 + did-fail-load 分流日志（见上方「主框架导航状态跟踪」段）
+  attachNavTracker(win.webContents);
 
   // ---------------- 客户端数据注入（MAC / stationId） ----------------
   // 页面加载完成后，将本机 MAC 地址、车站ID 写入 localStorage（Application），供登录接口直接读取。
@@ -904,13 +948,18 @@ function createWindow (options) {
   // 自动清理本地存储并刷新重试
   let writeRetryCount = 0;
   const injectClientData = () => {
+    // F8 闸 1：主框架加载失败（停在错误页）时不写 Cookie、不执行注入脚本
+    if (isMainFrameLoadFailed(win.webContents)) {
+      console.warn('[inject] 主框架加载失败（错误页），跳过写入');
+      return;
+    }
     const url = win.webContents.getURL();
     console.log(`[inject] 当前页面 URL：${url}`);
 
-    // localStorage 只能在 http/https 安全源访问；若页面加载失败变成 chrome-error:// 等内部页，
-    // 访问 localStorage 会抛 SecurityError，此时跳过写入并给出明确提示
-    if (!/^https?:\/\//i.test(url)) {
-      console.warn(`[localStorage] 当前页面非 http/https 源（${url}），很可能登录页未加载成功，已跳过写入。请检查网络/服务器是否可达。`);
+    // F5：错误页（getURL 仍是 http 地址但页面是 chrome-error://）、跨源页、不可解析
+    // 地址一律跳过写入，给出明确提示
+    if (classifyUrl(url, loginUrl).kind === 'invalid') {
+      console.warn(`[localStorage] 当前页面非业务 http/https 源（${urlForLog(url)}），很可能登录页未加载成功，已跳过写入。请检查网络/服务器是否可达。`);
       return;
     }
 
@@ -919,13 +968,9 @@ function createWindow (options) {
 
     // 多个车站ID用英文逗号拼接成字符串存入，例如 "1,2,3"；单个则为 "0" 或 "1"
     const stationIdValue = stationIds.join(',');
-    // 同时存原始数组形式，前端可按需读取（stationId 为字符串、stationIds 为数组）
-    // 将所有要写入的数据打包成一个对象，整体 JSON.stringify 后传入页面执行，避免特殊字符破坏脚本
-    const payload = {
-      [MAC_STORAGE_KEY]: mac,
-      [STATIONID_STORAGE_KEY]: stationIdValue,
-      [`${STATIONID_STORAGE_KEY}List`]: JSON.stringify(stationIds)
-    };
+    // 将所有要写入的数据打包成一个对象（mac 取不到时写空串，见 lib/client-data.js），
+    // 整体 JSON.stringify 后传入页面执行，避免特殊字符破坏脚本
+    const payload = buildClientPayload(mac, stationIds);
 
     // 计算当前页面的源，用于设置 Cookie（Cookie 走独立 SQLite 存储，与 localStorage 的 leveldb 解耦，最可靠）
     let origin = '';
@@ -947,39 +992,17 @@ function createWindow (options) {
     });
 
     // ② 同时尝试写入 localStorage；若 localStorage 被禁用（SecurityError），则尝试从 cookie 兜底回填
-    //    逐项与现有值比对，仅写入缺失或不一致的键，保证重复调用幂等
-    const script = `
-      (() => {
-        const data = ${JSON.stringify(payload)};
-        let ok = true, errInfo = null, changed = [];
-        try {
-          for (const [k, v] of Object.entries(data)) {
-            if (localStorage.getItem(k) !== String(v)) {
-              localStorage.setItem(k, v);
-              changed.push(k);
-            }
-          }
-        } catch (e) {
-          ok = false;
-          errInfo = { name: e && e.name, message: e && e.message, stack: e && e.stack };
-          // localStorage 被禁用：尝试从 cookie 读取并回填（若此时仍可用）
-          try {
-            document.cookie.split(';').forEach(pair => {
-              const idx = pair.indexOf('=');
-              if (idx === -1) return;
-              const ck = pair.slice(0, idx).trim();
-              const cv = decodeURIComponent(pair.slice(idx + 1).trim());
-              if (Object.prototype.hasOwnProperty.call(data, ck)) {
-                try { localStorage.setItem(ck, cv); } catch (_) {}
-              }
-            });
-          } catch (_) {}
-        }
-        return Object.assign({ ok, changed }, errInfo || {});
-      })();
-    `;
+    //    逐项与现有值比对，仅写入缺失或不一致的键，保证重复调用幂等；
+    //    脚本首行自检 location.protocol（F8 闸 2：错误页直接返回 skipped，见 lib/client-data.js）
+    const script = buildInjectScript(payload);
     win.webContents.executeJavaScript(script, true)
       .then((result) => {
+        // F8 闸 2：脚本自检发现非 http/https 源（错误页上 getURL 可能仍是正常地址，
+        // 主进程守卫拦不住）→ 不写、不清理存储、不刷新，在任何重试逻辑之前返回
+        if (result && result.skipped) {
+          console.warn('[inject] 页面不是 http/https 源，已跳过写入；不清理存储、不刷新');
+          return;
+        }
         if (result && result.ok) {
           writeRetryCount = 0; // 写入成功，重置重试计数
           if (result.changed && result.changed.length > 0) {
@@ -990,16 +1013,24 @@ function createWindow (options) {
         } else {
           console.error('[写入 localStorage 失败]：', result && (result.name + ': ' + result.message));
           if (result && result.stack) console.error(result.stack);
-          console.warn('[localStorage] 该环境 localStorage 不可用，数据已通过 Cookie 兜底写入。');
+          console.warn('[localStorage] 该环境 localStorage 不可用；Web 端不读取 Cookie，业务可能读到空 MAC。');
           // 仅重试一次，避免与 cookie 写入产生竞态导致死循环
           if (writeRetryCount < 1) {
             writeRetryCount++;
-            session.defaultSession.clearStorageData({ storages: ['localstorage'] })
-              .then(() => {
-                console.log(`[localStorage] 已清理本地存储，刷新页面重试（第 ${writeRetryCount} 次）`);
-                win.webContents.reload();
-              })
-              .catch(e => console.error('[localStorage] 清理本地存储失败：', e));
+            // F2 收窄：清共享存储进程级最多一次（storageClearDone），之后的窗口只刷新自己；
+            // reload 前判窗口与 webContents 有效（销毁后的异步回调不再抛异常）
+            if (!storageClearDone) {
+              storageClearDone = true;
+              session.defaultSession.clearStorageData({ storages: ['localstorage'] })
+                .then(() => {
+                  console.log(`[localStorage] 已清理本地存储，刷新页面重试（第 ${writeRetryCount} 次）`);
+                  if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.reload();
+                })
+                .catch(e => console.error('[localStorage] 清理本地存储失败：', e));
+            } else {
+              console.log(`[localStorage] 共享存储本轮已清理过，仅刷新本窗口重试（第 ${writeRetryCount} 次）`);
+              if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.reload();
+            }
           }
         }
       })
@@ -1083,10 +1114,6 @@ function createWindowOnScreen () {
     return;
   }
 
-  // 登录页路径（用于判断是否仍在登录页），例如 /web/metro/login
-  let loginPath = '';
-  try { loginPath = new URL(loginUrl).pathname; } catch (e) { loginPath = loginUrl; }
-
   // 已展开标记，避免重复展开
   let expanded = false;
   // 登出处理中标记，避免登出期间误触发展开
@@ -1113,9 +1140,7 @@ function createWindowOnScreen () {
     // 主窗口重新加载登录页（若已在登录页则不重复加载）
     if (!win.isDestroyed()) {
       const cur = win.webContents.getURL();
-      let curPath = '';
-      try { curPath = new URL(cur).pathname; } catch (e) { curPath = cur; }
-      if (curPath !== loginPath) {
+      if (classifyUrl(cur, loginUrl).kind !== 'login') {
         console.log('[Screen] 主窗口加载回登录页。');
         prewarmEntry(loginUrl).finally(() => {
           if (!win.isDestroyed()) win.loadURL(loginUrl);
@@ -1130,32 +1155,39 @@ function createWindowOnScreen () {
   //   - 离开登录页（仅主窗口） -> 视为登录成功，展开其余屏
   //   - 回到登录页（任意窗口） -> 视为登出，回收其余屏并重置主窗口
   const bindNavigation = (browserWin, isPrimary) => {
-    const onNavigated = (event, navUrl) => {
-      let path = '';
-      try { path = new URL(navUrl).pathname; } catch (e) { path = navUrl; }
-      if (!path) return;
-
-      if (path === loginPath) {
+    // F5：URL 判定统一收口到 classifyUrl（错误页/跨源/不可解析不再参与判定）；
+    // onNavigated 的 isMainFrame 由两个事件分别给出，子框架导航一律忽略
+    const onNavigated = (navUrl, isMainFrame) => {
+      if (!isMainFrame) return;
+      const verdict = classifyUrl(navUrl, loginUrl);
+      if (verdict.kind === 'login') {
         // 任意窗口回到登录页 = 登出
-        console.log(`[Screen] 导航回到登录页 -> ${navUrl}`);
+        console.log(`[Screen] 导航回到登录页 -> ${urlForLog(navUrl)}`);
         handleLogout();
-      } else if (isPrimary) {
+      } else if (verdict.kind === 'business' && isPrimary) {
         // 仅主窗口离开登录页 = 登录成功，展开其余屏
-        console.log(`[Screen] 主窗口导航离开登录页 -> ${navUrl}`);
+        console.log(`[Screen] 主窗口导航离开登录页 -> ${urlForLog(navUrl)}`);
         expandOtherDisplays(navUrl);
+      } else if (verdict.kind === 'invalid') {
+        console.warn(`[Screen] 忽略非业务导航：${verdict.reason || 'unknown'} ${urlForLog(navUrl)}`);
       }
     };
-    browserWin.webContents.on('did-navigate', onNavigated);
-    browserWin.webContents.on('did-navigate-in-page', onNavigated);
+    browserWin.webContents.on('did-navigate', (event, navUrl) => onNavigated(navUrl, true));
+    browserWin.webContents.on('did-navigate-in-page', (event, navUrl, isMainFrame) => {
+      onNavigated(navUrl, isMainFrame === true);
+    });
 
     // 主窗口兜底：若加载完成后 URL 已不在登录页（如 Cookie 仍有效直接进入业务页），也展开
     if (isPrimary) {
       browserWin.webContents.on('did-finish-load', () => {
+        // F8：错误页也会触发 did-finish-load，不能当作已进入业务页
+        if (isMainFrameLoadFailed(browserWin.webContents)) {
+          console.warn('[Screen] did-finish-load 时主框架处于失败状态（错误页），不展开');
+          return;
+        }
         const cur = browserWin.webContents.getURL();
-        let path = '';
-        try { path = new URL(cur).pathname; } catch (e) { path = cur; }
-        if (path && path !== loginPath) {
-          console.log(`[Screen] did-finish-load 时主窗口已不在登录页 -> ${cur}`);
+        if (classifyUrl(cur, loginUrl).kind === 'business') {
+          console.log(`[Screen] did-finish-load 时主窗口已不在登录页 -> ${urlForLog(cur)}`);
           expandOtherDisplays(cur);
         }
       });
@@ -1165,8 +1197,14 @@ function createWindowOnScreen () {
   // 其余屏直接加载主窗口当前 URL（即登录成功后跳转的业务页地址），无需额外配置
   const expandOtherDisplays = (currentUrl) => {
     if (expanded || loggingOut) return;
+    // F5：展开目标必须是同源业务页；登录地址不是合法的业务目标，删除 getAppConfig 兜底
+    const verdict = classifyUrl(currentUrl, loginUrl);
+    if (verdict.kind !== 'business') {
+      console.warn(`[Screen] 忽略非业务展开目标：${verdict.reason || 'unknown'} ${urlForLog(currentUrl)}`);
+      return;
+    }
     expanded = true;
-    const targetUrl = currentUrl || win.webContents.getURL() || getAppConfig();
+    const targetUrl = currentUrl || win.webContents.getURL();
     console.log(`[Screen] 检测到登录成功，开始为其余显示器展开窗口，加载：${targetUrl}`);
 
     for (const display of allDisplays) {

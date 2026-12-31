@@ -17,7 +17,8 @@
     "package": "electron-builder",
     "build:win": "electron-builder --win nsis",
     "build:linux": "electron-builder --linux",
-    "package:dir": "electron-builder --win dir"
+    "package:dir": "electron-builder --win dir",
+    "test:unit": "node --test"
   },
   "build": {
     "appId": "com.tianjin.metro",
@@ -25,6 +26,7 @@
     "files": [
       "index.js",
       "preload.js",
+      "lib/**",
       "iscs.ini",
       "package.json",
       "!plans/**/*"
