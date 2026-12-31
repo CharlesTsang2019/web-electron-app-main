@@ -1,0 +1,33 @@
+== B3 实现时 git 状态（提交前；B3 提交随 0B 报告同批入库）==
+$ git branch --show-current
+feat/electron-multiscreen-0b
+$ git log -3 --oneline
+84e906d fix(multiscreen): did-start-navigation改读首参details(审查P1,次参为已弃用URL串)
+503a5cd fix(multiscreen): 主框架导航状态跟踪与URL判定收口(错误页不注入不清共享存储不展开,登出与展开共用同源判定,注入脚本自检协议,清共享存储进程级最多一次,mac取不到时统一写空串)
+f1ec3a7 fix(cache): 入口预热日志用urlForLog去查询串(审查P1)
+$ git rev-parse HEAD
+84e906d212dbcfb02a35a026b0a7086c8e9e455d
+$ git status -sb
+## feat/electron-multiscreen-0b
+ M README.md
+ M index.js
+ M lib/client-data.js
+ M package-lock.json
+ M package.json
+ M test/client-data.test.js
+?? docs/
+?? lib/ini-config.js
+?? test/ini-config.test.js
+$ git diff --stat
+ README.md                |   2 +
+ index.js                 | 137 ++++++++++++++++++++++++-----------------------
+ lib/client-data.js       |  17 +++++-
+ package-lock.json        |   4 +-
+ package.json             |   2 +-
+ test/client-data.test.js |  19 ++++++-
+ 6 files changed, 108 insertions(+), 73 deletions(-)
+未跟踪新文件：lib/ini-config.js  test/ini-config.test.js  docs/zcode-output/**
+$ node -v
+v22.19.0
+$ npx electron --version / package.json version
+electron 45.8.2 / app 1.1.2

@@ -1,0 +1,10 @@
+== B3 G1 node --check（最终代码状态）==
+index.js OK
+preload.js OK
+lib/client-data.js OK
+lib/ini-config.js OK
+lib/nav-state.js OK
+test/client-data.test.js OK
+test/ini-config.test.js OK
+test/nav-state.test.js OK
+G1-PASS

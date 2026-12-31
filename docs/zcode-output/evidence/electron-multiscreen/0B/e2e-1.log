@@ -1,0 +1,12 @@
+
+[启动] 保留磁盘缓存以加速组态图二次加载
+[Screen] 未找到配置文件 C:\Metrolic\iscs.ini，使用默认分屏配置。
+[开发环境] 使用本地 React 页面（来源：环境变量 METRO_DEV_URL）： http://127.0.0.1:1697/web/metro/login
+[Screen] 主显示器：(0,0 1920×1080)；共 1 个显示器。
+[开发环境] 使用本地 React 页面（来源：环境变量 METRO_DEV_URL）： http://127.0.0.1:1697/web/metro/login
+[Screen] 未开启分屏或仅一个显示器，保持单窗口。
+[入口] 刷新入口缓存失败，按常规加载： net::ERR_CONNECTION_REFUSED
+[加载失败][主框架] code=-102，描述=ERR_CONNECTION_REFUSED，URL=http://127.0.0.1:1697/web/metro/login
+(node:12748) electron: Failed to load URL: http://127.0.0.1:1697/web/metro/login with error: ERR_CONNECTION_REFUSED
+(Use `electron --trace-warnings ...` to show where the warning was created)
+[inject] 主框架加载失败（错误页），跳过写入

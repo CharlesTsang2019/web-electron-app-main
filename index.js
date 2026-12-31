@@ -27,7 +27,8 @@ const { pathToFileURL } = require('url');
 const { parseEnv } = require('util');
 // 0B：主框架导航状态机与注入数据/脚本纯逻辑（见 lib/，可脱离 Electron 单测）
 const { createNavState, onStartNavigation, onDidNavigate, onFailLoad, isPageFailed, classifyUrl } = require('./lib/nav-state');
-const { buildClientPayload, buildInjectScript } = require('./lib/client-data');
+const { buildClientPayload, buildInjectScript, planCookieWrites } = require('./lib/client-data');
+const { loadIniConfig } = require('./lib/ini-config');
 
 // ============================================================
 // 开发环境 React 页面地址
@@ -105,25 +106,6 @@ const CONFIG_PATH = process.platform === 'win32'
   : '/etc/Metrolic/iscs.ini';
 const DEFAULT_URL = 'http://10.140.100.1:31800/web/metro/login?projectId=29c3abf1-d585-4731-b92f-46f8fed67f75';
 
-// 轻量 INI 解析器：支持注释行（# / ;）、section、key=value，无第三方依赖
-function parseIni (content) {
-  const result = {};
-  const lines = content.split(/\r?\n/);
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    // 跳过空行与注释
-    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
-    // 跳过 section 行（如 [App]），本项目只需 key/value
-    if (line.startsWith('[') && line.endsWith(']')) continue;
-    const eqIndex = line.indexOf('=');
-    if (eqIndex === -1) continue;
-    const key = line.slice(0, eqIndex).trim();
-    const value = line.slice(eqIndex + 1).trim();
-    if (key) result[key] = value;
-  }
-  return result;
-}
-
 // 读取外部配置并拼接登录页 URL；失败则回退默认 URL
 function getAppConfig () {
 
@@ -134,13 +116,12 @@ function getAppConfig () {
   }
 
   try {
-    if (!fs.existsSync(CONFIG_PATH)) {
+    // F4：INI 读取按文件变化缓存，成功日志仅在真正读盘（loaded）时打印
+    const { config, loaded } = loadIniConfig(CONFIG_PATH);
+    if (!config) {
       console.warn(`[配置] 未找到配置文件 ${CONFIG_PATH}，使用默认地址。`);
       return DEFAULT_URL;
     }
-
-    const content = fs.readFileSync(CONFIG_PATH, "utf-8");
-    const config = parseIni(content);
     const { protocol, host, port, path: urlPath, projectId } = config;
 
     // 校验必要字段是否齐全
@@ -153,7 +134,7 @@ function getAppConfig () {
     }
 
     const url = `${protocol}://${host}:${port}${urlPath}?projectId=${projectId}`;
-    console.log(`[配置] 已加载配置文件，登录地址：${url}`);
+    if (loaded) console.log(`[配置] 已加载配置文件，登录地址：${urlForLog(url)}`);
     return url;
   } catch (error) {
     console.error("[配置] 读取配置文件失败，使用默认地址。", error);
@@ -183,6 +164,18 @@ function prewarmEntry (url) {
     timer = setTimeout(resolve, ENTRY_PREWARM_TIMEOUT_MS);
   });
   return Promise.race([warm, timeout]).then(() => clearTimeout(timer));
+}
+
+// 0B F7：监听全部注册完后再加载。先预热入口缓存（prewarmEntry 的唯一调用点），
+// 预热结束（成功/超时/失败）后判窗口与 webContents 仍有效再 loadURL。
+// loadURL 的 Promise 已带 noop rejection handler（失败由 did-fail-load 记录），
+// 不追加 .catch，也不在 finally 中 return 它——返回会让 finally 派生的 Promise
+// 在加载失败时成为未处理 rejection（见 0B 方案 §4.4 F7 与 B3 报告偏离说明）。
+function startLoad (win, url) {
+  prewarmEntry(url).finally(() => {
+    if (win.isDestroyed() || win.webContents.isDestroyed()) return;
+    win.loadURL(url);
+  });
 }
 
 // ============================================================
@@ -272,13 +265,12 @@ function getMacAddress () {
 // ============================================================
 function getStationIds () {
   try {
-    if (!fs.existsSync(CONFIG_PATH)) {
+    // F4：INI 读取按文件变化缓存，成功日志仅在真正读盘（loaded）时打印
+    const { config, loaded } = loadIniConfig(CONFIG_PATH);
+    if (!config) {
       console.warn(`[Station] 未找到配置文件 ${CONFIG_PATH}，使用默认值 [${DEFAULT_STATION_ID}]。`);
       return [DEFAULT_STATION_ID];
     }
-
-    const content = fs.readFileSync(CONFIG_PATH, 'utf-8');
-    const config = parseIni(content);
     const raw = config.stationId;
 
     if (raw === undefined || raw === '') {
@@ -296,7 +288,7 @@ function getStationIds () {
       return [DEFAULT_STATION_ID];
     }
 
-    console.log(`[Station] 已加载 stationId：${ids.join(',')}`);
+    if (loaded) console.log(`[Station] 已加载 stationId：${ids.join(',')}`);
     return ids;
   } catch (error) {
     console.error('[Station] 读取 stationId 失败，使用默认值。', error);
@@ -340,13 +332,14 @@ function getScreenConfig () {
   };
 
   try {
-    if (fs.existsSync(CONFIG_PATH)) {
-      const content = fs.readFileSync(CONFIG_PATH, 'utf-8');
-      const config = parseIni(content);
+    // F4：INI 读取按文件变化缓存，成功日志仅在真正读盘（loaded）时打印
+    const { config, loaded } = loadIniConfig(CONFIG_PATH);
+    if (config) {
       cfg.multiScreen = parseBool(config.multiScreen, cfg.multiScreen);
       cfg.width = parseInt(config.width, 10) || cfg.width;
       cfg.height = parseInt(config.height, 10) || cfg.height;
       cfg.fullscreen = parseBool(config.fullscreen, cfg.fullscreen);
+      if (loaded) console.log(`[Screen] 已加载分屏配置：${JSON.stringify(cfg)}`);
     } else {
       console.warn(`[Screen] 未找到配置文件 ${CONFIG_PATH}，使用默认分屏配置。`);
     }
@@ -354,7 +347,6 @@ function getScreenConfig () {
     console.error('[Screen] 读取分屏配置失败，使用默认配置。', error);
   }
 
-  console.log(`[Screen] 已加载分屏配置：${JSON.stringify(cfg)}`);
   return cfg;
 }
 
@@ -499,6 +491,8 @@ const PRINT_PDF_OPTIONS = {
 // 锁的生命周期跟随底层 printToPDF() Promise：只有其真正 resolve/reject 后才释放；
 // 调用方等待超时不会释放锁，避免底层任务仍在执行时再次启动第二个 printToPDF()
 const printTasks = new WeakMap();
+// F10：打印预览窗口标记（全局刷新时跳过，避免打断正在查看/打印的 PDF）
+const printPreviewWindows = new WeakSet();
 
 // 启动时清理上次异常退出遗留的打印临时目录：只处理 temp 下本应用前缀、且超过保留时长的目录
 function cleanupStalePrintTempDirs () {
@@ -657,6 +651,7 @@ function createPrintPreviewWindow (sourceWin, pdfPath, cleanupTempDir, sourceTit
         sandbox: true
       }
     });
+    printPreviewWindows.add(previewWin);
 
     const previewContents = previewWin.webContents;
     let settled = false;
@@ -867,13 +862,16 @@ function isMainFrameLoadFailed (webContents) {
 // 之后的窗口只刷新自己（每窗口仍最多一次，writeRetryCount 语义不变）
 let storageClearDone = false;
 
-// 创建一个窗口
+// F9：进程级 Cookie 写入记录（键 origin|name → 上次写入值）：值未变则不再重复调用 cookies.set
+const writtenCookies = new Map();
+
+// 创建一个窗口（0B F7：只创建窗口并注册全部监听，不接收 url、不发起加载；
+// 调用方须在监听注册完成后通过 startLoad(win, url) 发起加载）
 // options:
 //   display    - 目标显示器（screen.Display），用于定位窗口到指定屏幕
 //   width      - 窗口宽
 //   height     - 窗口高
 //   fullscreen - 是否全屏占满该显示器
-//   url        - 要加载的地址（缺省时回退到 getAppConfig 登录页地址）
 // 同一进程内所有窗口共享 defaultSession，localStorage/Cookie/Application 数据统一一份。
 function createWindow (options) {
   options = options || {};
@@ -881,9 +879,8 @@ function createWindow (options) {
   const width = options.width || 1920;
   const height = options.height || 1080;
   const fullscreen = !!options.fullscreen;
-  // 登录地址取一次（F5 的 classifyUrl 判定与注入守卫都要用）；子窗口的 options.url 是业务地址
+  // 登录地址取一次（F5 的 classifyUrl 判定与注入守卫都要用）
   const loginUrl = getAppConfig();
-  const loadUrl = options.url || loginUrl;
 
   // 计算窗口在该显示器上的位置：全屏时直接用显示器坐标；非全屏则居中
   let x, y;
@@ -921,14 +918,8 @@ function createWindow (options) {
   // 隐藏菜单栏
   // win.setMenuBarVisibility(false)
 
-  // Load your URL here  
-  // 天津本地 metro 登录页
-  //   http://10.140.100.1:31800/web/metro/login?projectId=29c3abf1-d585-4731-b92f-46f8fed67f75
-  // 本地登录页 http://192.168.1.112:31800/web/metro/login?projectId=14701e1d-e577-49ba-81b8-10eef8a5afd0
-  // 先刷新入口缓存再加载，保证拿到的是最新版前端（见 prewarmEntry）
-  prewarmEntry(loadUrl).finally(() => {
-    if (!win.isDestroyed()) win.loadURL(loadUrl)
-  })
+  // 0B F7：窗口加载不在 createWindow 内发起——全部监听注册完成后由调用方
+  // 在 bindNavigation 之后调用 startLoad(win, url)，避免 loadURL 早于监听注册
 
   // 注意：不要在这里自动 openDevTools！开着 DevTools 会显著拖慢组态图
   // （大量 SVG/Canvas）的渲染与资源加载；如需调试，按 F12 或 Ctrl+Shift+I 手动打开
@@ -977,18 +968,20 @@ function createWindow (options) {
     try { origin = new URL(url).origin; } catch (e) { origin = url; }
 
     // ① 优先通过主进程 cookies API 写入（可靠通道，localStorage 被禁用时也不受影响）
-    const cookieSetters = Object.entries(payload).map(([key, value]) =>
+    // F9：值未变的键跳过 cookies.set，避免每次注入都重复写 Cookie
+    const cookieWrites = planCookieWrites(origin, payload, writtenCookies);
+    const cookieSetters = cookieWrites.map(({ name, value }) =>
       session.defaultSession.cookies.set({
         url: origin,
-        name: key,
-        value: String(value == null ? '' : value),
+        name,
+        value,
         path: '/',
         secure: /^https:/i.test(origin),
         httpOnly: false
-      }).catch(e => console.error(`[Cookie] 设置 ${key} 失败：`, e))
+      }).catch(e => console.error(`[Cookie] 设置 ${name} 失败：`, e))
     );
     Promise.all(cookieSetters).then(() => {
-      console.log(`[Cookie] 已通过主进程写入 ${Object.keys(payload).join('/')} 到 Cookie（可靠通道）`);
+      console.log(`[Cookie] 已写入 ${cookieWrites.length}/${Object.keys(payload).length}，其余值未变跳过`);
     });
 
     // ② 同时尝试写入 localStorage；若 localStorage 被禁用（SecurityError），则尝试从 cookie 兜底回填
@@ -1099,18 +1092,19 @@ function createWindowOnScreen () {
 
   console.log(`[Screen] 主显示器：(${Math.round(primaryDisplay.bounds.x)},${Math.round(primaryDisplay.bounds.y)} ${primaryDisplay.bounds.width}×${primaryDisplay.bounds.height})；共 ${allDisplays.length} 个显示器。`);
 
-  // 主窗口：加载登录页
+  // 主窗口：只创建窗口并注册监听，监听注册完成后再加载登录页（见 startLoad，F7）
   const win = createWindow({
     display: primaryDisplay,
     width: cfg.width,
     height: cfg.height,
-    fullscreen: cfg.fullscreen,
-    url: loginUrl
+    fullscreen: cfg.fullscreen
   });
 
-  // 未开启分屏或仅一个显示器：登录前后都只有一个主窗口
+  // 未开启分屏或仅一个显示器：登录前后都只有一个主窗口。
+  // 0B F7：提前返回路径同样要在返回前发起加载（原先加载发生在 createWindow 内）
   if (!cfg.multiScreen || allDisplays.length <= 1) {
     console.log('[Screen] 未开启分屏或仅一个显示器，保持单窗口。');
+    startLoad(win, loginUrl);
     return;
   }
 
@@ -1142,9 +1136,7 @@ function createWindowOnScreen () {
       const cur = win.webContents.getURL();
       if (classifyUrl(cur, loginUrl).kind !== 'login') {
         console.log('[Screen] 主窗口加载回登录页。');
-        prewarmEntry(loginUrl).finally(() => {
-          if (!win.isDestroyed()) win.loadURL(loginUrl);
-        });
+        startLoad(win, loginUrl);
       }
     }
 
@@ -1197,6 +1189,11 @@ function createWindowOnScreen () {
   // 其余屏直接加载主窗口当前 URL（即登录成功后跳转的业务页地址），无需额外配置
   const expandOtherDisplays = (currentUrl) => {
     if (expanded || loggingOut) return;
+    // F6：主窗口已销毁（窗口已关闭）则无法确定其所在屏，也不再展开
+    if (win.isDestroyed()) {
+      console.warn('[Screen] 主窗口已销毁，跳过展开其余屏');
+      return;
+    }
     // F5：展开目标必须是同源业务页；登录地址不是合法的业务目标，删除 getAppConfig 兜底
     const verdict = classifyUrl(currentUrl, loginUrl);
     if (verdict.kind !== 'business') {
@@ -1205,11 +1202,14 @@ function createWindowOnScreen () {
     }
     expanded = true;
     const targetUrl = currentUrl || win.webContents.getURL();
-    console.log(`[Screen] 检测到登录成功，开始为其余显示器展开窗口，加载：${targetUrl}`);
+    // F6：展开时现取显示器列表，跳过主窗口当前所在屏（而非启动快照的主显示器 id）
+    const displays = screen.getAllDisplays();
+    const mainDisplayId = screen.getDisplayMatching(win.getBounds()).id;
+    console.log(`[Screen] 检测到登录成功，开始为其余显示器展开窗口（本次共 ${displays.length} 个显示器，主窗口所在屏 #${mainDisplayId}），加载：${urlForLog(targetUrl)}`);
 
-    for (const display of allDisplays) {
-      // 跳过主显示器（主窗口已在上面创建）
-      if (display.id === primaryDisplay.id) continue;
+    for (const display of displays) {
+      // 跳过主窗口当前所在屏（主窗口已在上面创建）
+      if (display.id === mainDisplayId) continue;
 
       console.log(`[Screen] 在显示器 #${display.id} 展开窗口：` +
         `(${Math.round(display.bounds.x)},${Math.round(display.bounds.y)} ${display.bounds.width}×${display.bounds.height})`);
@@ -1218,16 +1218,17 @@ function createWindowOnScreen () {
         display,
         width: cfg.width,
         height: cfg.height,
-        fullscreen: cfg.fullscreen,
-        url: targetUrl
+        fullscreen: cfg.fullscreen
       });
-      // 其余屏窗口同样监听登出（回到登录页）
+      // 其余屏窗口同样监听登出（回到登录页）；监听注册完成后再加载（F7）
       bindNavigation(sub, false);
+      startLoad(sub, targetUrl);
     }
   };
 
-  // 主窗口绑定导航监听
+  // 主窗口绑定导航监听，注册完成后再加载登录页（F7）
   bindNavigation(win, true);
+  startLoad(win, loginUrl);
 }
 
 ipcMain.on('close-app', async (event) => {
@@ -1289,9 +1290,11 @@ app.whenReady().then(async () => {
   const ret = globalShortcut.register('CommandOrControl+Shift+Delete', () => {
     console.log('检测到全局快捷键CommandOrControl+Shift+Delete，清空 HTTP 缓存并刷新所有窗口');
     clearCache().then(success => {
-      // 刷新所有窗口
+      // 刷新所有窗口（F10：跳过打印预览窗口，并判窗口/webContents 有效）
       if (success) {
         BrowserWindow.getAllWindows().forEach(window => {
+          if (printPreviewWindows.has(window)) return;
+          if (window.isDestroyed() || window.webContents.isDestroyed()) return;
           window.webContents.reload();
         });
       }

@@ -1,8 +1,8 @@
-// client-data 单测（0B 方案 §10.3 U10–U14；B3 将扩展 U15）：node --test test/
+// client-data 单测（0B 方案 §10.3 U10–U15）：node --test test/
 const { test } = require('node:test');
 const assert = require('node:assert');
 const {
-  MAC_STORAGE_KEY, STATIONID_STORAGE_KEY, buildClientPayload, buildInjectScript
+  MAC_STORAGE_KEY, STATIONID_STORAGE_KEY, buildClientPayload, buildInjectScript, planCookieWrites
 } = require('../lib/client-data');
 
 // 按 §10.3：new Function('location','localStorage','document','return ' + script) 传桩执行
@@ -99,4 +99,19 @@ test('U14 旧值 "null" 被空串覆盖', () => {
   assert.strictEqual(result.ok, true);
   assert.ok(result.changed.includes('mac'));
   assert.strictEqual(stor.store.mac, '');
+});
+
+// U15 planCookieWrites：首次全写；同值再调用全跳过；仅 mac 变化时只有它写
+test('U15 planCookieWrites 值未变跳过', () => {
+  const written = new Map();
+  const origin = 'http://10.140.100.1:31800';
+  const payload = buildClientPayload('AA-BB', ['1', '2']);
+  const first = planCookieWrites(origin, payload, written);
+  assert.strictEqual(first.length, 3);
+  assert.deepStrictEqual(first.map(w => w.name).sort(), ['mac', 'stationId', 'stationIdList']);
+  assert.strictEqual(first.find(w => w.name === 'mac').value, 'AA-BB');
+  const second = planCookieWrites(origin, payload, written);
+  assert.deepStrictEqual(second, []);
+  const third = planCookieWrites(origin, buildClientPayload('CC-DD', ['1', '2']), written);
+  assert.deepStrictEqual(third, [{ name: 'mac', value: 'CC-DD' }]);
 });

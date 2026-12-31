@@ -218,6 +218,8 @@ chmod +x scripts/create-shortcut.sh
 
 ## 项目结构
 - [`index.js`](index.js) — Electron 主进程逻辑（窗口、配置、MAC、分屏）
+- [`lib/`](lib/) — 纯逻辑模块（主框架导航状态、客户端注入数据、INI 配置读取缓存），可脱离 Electron 单测
+- [`test/`](test/) — 纯逻辑单元测试（`npm run test:unit` / `node --test`）
 - [`preload.js`](preload.js) — 预加载脚本（暴露关闭应用能力到渲染层）
 - [`iscs.ini`](iscs.ini) — 外部配置文件模板
 - [`.env.example`](.env.example) — 开发环境变量模板（复制为 `.env.local`，见「本地开发」）

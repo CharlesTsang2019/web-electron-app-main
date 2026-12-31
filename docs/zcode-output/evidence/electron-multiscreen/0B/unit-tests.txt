@@ -1,0 +1,129 @@
+== B3 G2 npm run test:unit（最终代码状态）==
+
+> tianjin-metro@1.1.2 test:unit
+> node --test
+
+TAP version 13
+# Subtest: U10 buildClientPayload 打包
+ok 1 - U10 buildClientPayload 打包
+  ---
+  duration_ms: 3.6111
+  type: 'test'
+  ...
+# Subtest: U11 错误页上脚本自检跳过
+ok 2 - U11 错误页上脚本自检跳过
+  ---
+  duration_ms: 1.0788
+  type: 'test'
+  ...
+# Subtest: U12 http 桩上首次写三键、重复执行零改动
+ok 3 - U12 http 桩上首次写三键、重复执行零改动
+  ---
+  duration_ms: 9.2774
+  type: 'test'
+  ...
+# Subtest: U13 http 桩上 localStorage 抛错报 ok:false
+ok 4 - U13 http 桩上 localStorage 抛错报 ok:false
+  ---
+  duration_ms: 2.1903
+  type: 'test'
+  ...
+# Subtest: U14 旧值 "null" 被空串覆盖
+ok 5 - U14 旧值 "null" 被空串覆盖
+  ---
+  duration_ms: 2.4742
+  type: 'test'
+  ...
+# Subtest: U15 planCookieWrites 值未变跳过
+ok 6 - U15 planCookieWrites 值未变跳过
+  ---
+  duration_ms: 1.3017
+  type: 'test'
+  ...
+# Subtest: U16 同一文件 50 次调用只读盘 1 次且返回同一冻结对象
+ok 7 - U16 同一文件 50 次调用只读盘 1 次且返回同一冻结对象
+  ---
+  duration_ms: 44.0434
+  type: 'test'
+  ...
+# Subtest: U17 文件变化后重新读取并取到新值
+ok 8 - U17 文件变化后重新读取并取到新值
+  ---
+  duration_ms: 37.4307
+  type: 'test'
+  ...
+# Subtest: U18 不存在路径不缓存否定结果
+ok 9 - U18 不存在路径不缓存否定结果
+  ---
+  duration_ms: 22.4702
+  type: 'test'
+  ...
+# Subtest: U19 parseIni 解析规则与原实现一致
+ok 10 - U19 parseIni 解析规则与原实现一致
+  ---
+  duration_ms: 0.8473
+  type: 'test'
+  ...
+# Subtest: U1 失败路径：主框架 did-fail-load 置 failed
+ok 11 - U1 失败路径：主框架 did-fail-load 置 failed
+  ---
+  duration_ms: 6.1859
+  type: 'test'
+  ...
+# Subtest: U2 成功路径：主框架提交为 committed
+ok 12 - U2 成功路径：主框架提交为 committed
+  ---
+  duration_ms: 0.7922
+  type: 'test'
+  ...
+# Subtest: U3 同文档导航不改状态
+ok 13 - U3 同文档导航不改状态
+  ---
+  duration_ms: 0.5721
+  type: 'test'
+  ...
+# Subtest: U4 失败后新导航复位失败标记
+ok 14 - U4 失败后新导航复位失败标记
+  ---
+  duration_ms: 0.5757
+  type: 'test'
+  ...
+# Subtest: U5 子框架失败不改状态
+ok 15 - U5 子框架失败不改状态
+  ---
+  duration_ms: 2.4123
+  type: 'test'
+  ...
+# Subtest: U6 ERR_ABORTED(-3) 不算失败
+ok 16 - U6 ERR_ABORTED(-3) 不算失败
+  ---
+  duration_ms: 3.2733
+  type: 'test'
+  ...
+# Subtest: U7 classifyUrl 判定全表
+ok 17 - U7 classifyUrl 判定全表
+  ---
+  duration_ms: 10.4399
+  type: 'test'
+  ...
+# Subtest: U8 与登录 pathname 不同的业务路径判为 business
+ok 18 - U8 与登录 pathname 不同的业务路径判为 business
+  ---
+  duration_ms: 0.5666
+  type: 'test'
+  ...
+# Subtest: U9 开发地址判为登录页
+ok 19 - U9 开发地址判为登录页
+  ---
+  duration_ms: 1.7686
+  type: 'test'
+  ...
+1..19
+# tests 19
+# suites 0
+# pass 19
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 570.9599
