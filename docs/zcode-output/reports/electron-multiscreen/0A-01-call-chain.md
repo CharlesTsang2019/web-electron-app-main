@@ -5,6 +5,8 @@
 - Web 仓库（只读参考）：`mainPlatform` 分支 `tianjin`，commit `5c425aa74`
 - 运行时：Electron 45.8.2 / Chromium 156.0.8078.159 / Node 24.24.0
 - 日期：2026-12-30
+- 修订：2026-12-31（0A-r1，按独立审查意见修订，逐条见文内「2026-12-31 修订」标记；已核实事实与行号未改写）
+- 基点说明：Electron `master` 已前移至 `6e77902`（`electron-dev-url-env` 合并），本报告行号仍指 `401e9c2`，换算规则见 `electron-multiscreen-0b-plan.md` §3.7
 - 证据：`docs/zcode-output/evidence/electron-multiscreen/0A/probe-navigation-events-45.8.2.log`（下称「探针日志」）与同目录其余 4 个文件
 
 > 说明：本报告依据方案 §3.2、§3.3、§3.4 的已核实事实展开，不改写其判定。除明确标注【推断】外，均为【已核实】（代码行号或探针日志行号）。`index.js` 行号均指 `master@401e9c2`；Web 侧行号指 `tianjin@5c425aa74`。
@@ -64,7 +66,7 @@
    - `nodeIntegration: false`、`contextIsolation: true`（`:792-793`）；
    - `backgroundThrottling: false`（`:794-796`，注释说明为避免后台副屏切回前台重新光栅化变慢）。
 3. `if (fullscreen) win.setFullScreen(true)`（`:800-803`）——先定位 x/y（`:772-782`）再 `setFullScreen(true)`。
-4. `win.loadURL(loadUrl)`（`:812`）。
+4. `win.loadURL(loadUrl)`（`:812`）。**【2026-12-31 修订｜三-1】**`loadURL` 返回的 Promise 已由 Electron 附 noop rejection handler（`electron.d.ts:6328`），代码不消费其 rejection **不是 Bug**；阶段 1 的 `loadWindowPage` 须显式处理加载结果。
 5. 注释：不要自动 openDevTools（开着会显著拖慢组态图渲染与资源加载，`:814-815`）。
 6. `win.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => { console.error(...) })`（`:819-821`）——只记日志，**未判 `isMainFrame`、未排除 `ERR_ABORTED(-3)`**。
 7. 定义 `injectClientData`（`:832-937`）并注册到两个事件（`:940`、`:943-946`）。
@@ -91,7 +93,7 @@
 6. ① 主进程 Cookie 写入：对 payload 每项调用 `session.defaultSession.cookies.set({ url: origin, name: key, value: String(value == null ? '' : value), path: '/', secure: /^https:/i.test(origin), httpOnly: false })`（`:862-874`）——**每次注入都重写 3 个 Cookie**；`null` 在此被转为 `''`（`:866`）。
 7. ② 拼接注入脚本（`:878-907`）：
    - 遍历 payload：`if (localStorage.getItem(k) !== String(v)) localStorage.setItem(k, v)`（`:883-887`）——`mac == null` 时 `String(null) === "null"`，会写入字符串 `"null"`（`:852`、`:884-885`）；
-   - 失败（`SecurityError` 等）时 `ok=false` 并记录 `errInfo`，尝试从 `document.cookie` 回填（`:889-904`）。
+   - 失败（`SecurityError` 等）时 `ok=false` 并记录 `errInfo`，尝试从 `document.cookie` 回填（`:889-904`）。**【2026-12-31 修订｜P0-3】**回填代码在同一注入脚本的失败路径内，localStorage 不可用时同样抛错被吞，实际无效；Web 端也不读 `document.cookie`，不能视为 localStorage 的等价替代（分情况说明见 `0A-02` §3.2、修复口径见 `0A-08` F2）。
 8. `win.webContents.executeJavaScript(script, true).then(result => {...}).catch(...)`（`:908-936`）：
    - 成功（`result.ok`）：`writeRetryCount = 0`（`:911`），按 `changed` 记录日志（`:912-916`）；
    - 失败：记录错误（`:918-920`），若 `writeRetryCount < 1`（`:922`）则 `writeRetryCount++`（`:923`）→ `session.defaultSession.clearStorageData({ storages: ['localstorage'] })`（`:924`）→ `.then` 打印 `[localStorage] 已清理本地存储，刷新页面重试（第 N 次）`（`:926`）并 `win.webContents.reload()`（`:927`）；`.catch` 只记录清理失败（`:929`）。
@@ -101,7 +103,7 @@
 
 时序要点：
 
-- 注入绑定晚于 `loadURL`（`:812` 早于 `:940`、`:943`），但同处一个同步段，后注册的监听能收到随后的 `did-finish-load` 与 `did-navigate-in-page`【已核实】探针日志第 3–12 行（第 10 行 `late-same-tick did-finish-load listener FIRED`）、第 17 行（`late-same-tick did-navigate-in-page listener FIRED`）。
+- 注入绑定晚于 `loadURL`（`:812` 早于 `:940`、`:943`），但同处一个同步段，后注册的监听能收到随后的 `did-finish-load` 与 `did-navigate-in-page`【已核实】探针日志第 3–12 行（第 10 行 `late-same-tick did-finish-load listener FIRED`）、第 17 行（`late-same-tick did-navigate-in-page listener FIRED`）。**【2026-12-31 修订｜三-1】**同 §4.1 第 4 点：`loadURL` 的 Promise 已带 noop handler，未消费 rejection 不构成缺陷。
 - 主屏登录走 `history.replaceState`（同文档导航），只触发 `did-navigate-in-page`，**不触发 `did-finish-load`**（探针日志第 13–18 行：无 `dom-ready` / `did-finish-load` / `did-navigate`）【已核实】。
 - 重试 reload 发生在 `did-finish-load` 之后的异步回调里；当前没有副屏队列，故暂无与队列完成判断的冲突。
 
@@ -143,6 +145,7 @@
 - 探针复现：第 14 行 `did-start-navigation`（isSameDocument=true）→ 第 15 行 `did-navigate-in-page`（+671ms）→ 同一毫秒级第 16 行 `APP-DECISION: expandOtherDisplays(...)`（+672ms，第 16 行至第 17 行同 tick）→ 第 18 行 `did-stop-loading`。**没有** `did-navigate` / `dom-ready` / `did-finish-load`。
 - 此时主屏业务路由刚提交、SPA 组件尚未挂载；主屏此后不会再有 `did-finish-load`，副屏已在同一 tick 内全部启动加载【已核实】探针日志第 13–18 行 + `index.js:1078`、`:1095-1117`。
 - 登录后不存在多次跳转/中间路由：`history.replace(mainUrl)` 只在登录成功时执行一次（`login/index.tsx:344`、`:396`），`HtmlWrapper.tsx` 无再跳转【已核实】。
+- **【2026-12-31 修订｜P2-7】结论分级**：本节成立的部分——①事件顺序（同文档导航只触发 `did-start-navigation(isSameDocument=true)` 与 `did-navigate-in-page`，导航→展开决策间隔 1ms、全部副屏同 tick 启动）探针已验证，且 1ms 只是先后证据、不是性能数据；②展开调用关系（`onNavigated` → `expandOtherDisplays` 同步循环建窗 + `loadURL`）代码已验证。未测的部分——③资源竞争程度（归 `0A-04` H1/H3/H4 采集）；④主屏组件挂载时刻（只能确定晚于探针第 15 行）。
 
 ### 5.5 Web 侧会话与登出链（只读参考 `tianjin@5c425aa74`）
 
@@ -151,6 +154,7 @@
 - 401 处理是整页跳转到 `/<platformNameTag>/user/login`（`request.js:38-50`），与 Electron 认的 `/web/metro/login` 是否一致**未核**（`platformNameTag` 取自全局配置），列入现场待确认问题。
 - `public/main2.html` 480 行、13,698 字节，未发现 `?v=`、`?t=`、`Date.now()` 类缓存失效参数【已核实】。
 - Cookie 预写入**不做**：Web 端读 `mac`/`stationId` 的 8 处全部读 localStorage（`models/base.js:30,63,117`、`UserDropdown.jsx:109`、`systemManage/index.jsx:46`、`alarmPermission.js:125`、`AlarmPanel.jsx:316,651`、登录页与锁屏）；`document.cookie` 无相关读取；登录页在提交时才读（`login/index.tsx:283`）。
+- **【2026-12-31 修订｜三-2】blob 核对与摘录**：本节引用的 Web 文件已于执行当日在 `5c425aa74` / `5988b4eae` / `b8f37cf44` / `2a641233b`（当日 `tianjin` HEAD）四基点重核 blob，所引语句内容全部未变；行号漂移（`login/index.tsx:283→:282`、`:344→:343`、`:396→:395`，`:110`/`:119` 不变；`request.js:50→:55`、`:76→:82`、`:88-107→:94-113`；`LockScreen.jsx:114→:115`）与关键行 `git show` 摘录（MAC 默认值、token 字段名、projectId 脱敏）见 `0A-README` 「Web 证据 blob 核对表」及证据文件 `evidence/electron-multiscreen/0A/web-evidence-2026-12-31.txt`。
 
 ## 6. 打印预览与全局缓存清理链（与多屏相关的旁路）
 

@@ -5,6 +5,8 @@
 - Web 仓库（只读参考）：`mainPlatform` 分支 `tianjin`，commit `5c425aa74`
 - 运行时：Electron 45.8.2 / Chromium 156.0.8078.159 / Node 24.24.0
 - 日期：2026-12-30
+- 修订：2026-12-31（0A-r1，按独立审查意见修订，逐条见文内「2026-12-31 修订」标记；已核实事实与行号未改写）
+- 基点说明：Electron `master` 已前移至 `6e77902`（`electron-dev-url-env` 合并），本报告行号仍指 `401e9c2`，换算规则见 `electron-multiscreen-0b-plan.md` §3.7
 - 证据：`docs/zcode-output/evidence/electron-multiscreen/0A/probe-navigation-events-45.8.2.log`（下称「探针日志」）
 
 > 说明：H1–H8 是**假设**（【推断】），不是结论；「现有依据」列中带 `文件:行号` / 探针行号的为【已核实】，没有原始数据支撑的背景观察单独标注。本批不采集性能数据；采集方法见 `0A-05`、`0A-06`、`0A-07`。
@@ -15,7 +17,7 @@
 | --- | --- | --- | --- | --- | --- |
 | H1 | 多个 Renderer 同时整页加载，CPU 争抢（JS 解析执行、React 挂载、组态图初始化） | 【已核实】抢跑：主屏 `did-navigate-in-page` 后 1ms 内展开、全部副屏同 tick 创建并 `loadURL`（`index.js:1078` → `:1095-1117`；探针日志第 13–18 行）。【待核实】2026-12-25 关闭拓展屏后变快（方案调研记录，无日志/录屏原始数据，需现场复核） | 单屏对照（`iscs.ini` `multiScreen=false`）；采样脚本的 renderer 行 CPU 峰值（`0A-07`）；DevTools Performance 面板 Scripting 占比 | 阶段 1 | 未验证 |
 | H2 | GPU 争抢或软件渲染回退 | 【已核实】`index.js:17-22` 注释描述过软件渲染导致切换卡顿，并设置了 `ignore-gpu-blocklist`（`:21`）与 `enable-gpu-rasterization`（`:22`） | WebGL renderer 字符串含 `SwiftShader` / `llvmpipe` / `Basic Render Driver` 即回退（片段见 `0A-05`）；非远程桌面复测；GPU 引擎占用（`0A-07` 修正版采样脚本；`GPU Engine` 计数器 `CookedValue` 为每引擎百分比，见 `zero-change-tools-check.md` T3） | 阶段 3 | 未验证 |
-| H3 | 网络争抢：HTTP/1.1 每主机 6 连接 × N 窗口，冷缓存重复下载同一批大资源 | 【已核实·外部记录】联调环境无 `Cache-Control`、仅 HTTP/1.1（2026-12-23 实测，见 `web-selective-refresh-plan.md` §3.1–3.2；现场需复核）；【已核实】副屏加载的是同一完整 URL（`index.js:1098`、`:1113`） | 冷/热 HAR 对比（`0A-06`）；`umi.*.js` 的 Stalled/Queueing；Size 列磁盘缓存占比；同一静态资源是否被多窗口各下载一次 | 阶段 3 | 未验证 |
+| H3 | 多个 Renderer 同时发起 HTTP/1.1 请求，可能共同竞争同一 Session 的主机连接池；是否出现明显 Stalled / Queueing 以 Network Timing 实测为准。冷缓存下同一批大资源可能被重复下载。（【2026-12-31 修订｜P1-6】原「HTTP/1.1 每主机 6 连接 × N 窗口」口径删除：N 个窗口共用一个连接池，不是 6×N 个独立池） | 【已核实】所有业务窗口共用 `defaultSession`、创建窗口未设 `partition`（`index.js:763` 注释、`:790-797`）；【已核实·外部记录】联调环境无 `Cache-Control`、仅 HTTP/1.1（2026-12-23 实测，见 `web-selective-refresh-plan.md` §3.1–3.2；现场需复核）；【已核实】副屏加载的是同一完整 URL（`index.js:1098`、`:1113`） | 冷/热 HAR 对比（`0A-06`）；`umi.*.js` 的 Stalled/Queueing；Size 列磁盘缓存占比；同一静态资源是否被多窗口各下载一次 | 阶段 3 | 未验证 |
 | H4 | 固定成本 × N：每个副屏独立整页加载 SPA（`umi.js`、路由 chunk、初始化接口） | 【已核实】每个副屏都是 `createWindow` + `loadURL(targetUrl)`，加载同一完整业务 URL（`index.js:1098`、`:1108-1114`） | 单窗口与 N 窗口的总传输量、请求数对比（`0A-06` HAR、`0A-07` 轮次） | 阶段 3 | 未验证 |
 | H5 | 后端：登录后初始化接口集中爆发、WebSocket × N、慢请求 | 未测（尚无现场数据） | Network 按等待时间排序；每窗口 WS 连接数；服务端慢请求日志（`0A-06` 第 4 步） | 阶段 3 | 未验证 |
 | H6 | `backgroundThrottling:false` 使后台窗口保持全速渲染，稳态占用高 | 【已核实】`index.js:794-796` 注释与配置 | 稳态采样（启动结束 2 分钟后，`0A-07`） | 阶段 3，须 A/B（V1.2 §七） | 未验证 |

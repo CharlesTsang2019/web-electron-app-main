@@ -5,6 +5,8 @@
 - Web 仓库（只读参考）：`mainPlatform` 分支 `tianjin`，commit `5c425aa74`
 - 运行时：Electron 45.8.2 / Chromium 156.0.8078.159 / Node 24.24.0
 - 日期：2026-12-30
+- 修订：2026-12-31（0A-r1，按独立审查意见修订，逐条见文内「2026-12-31 修订」标记；已核实事实与行号未改写）
+- 基点说明：Electron `master` 已前移至 `6e77902`（`electron-dev-url-env` 合并），本报告行号仍指 `401e9c2`，换算规则见 `electron-multiscreen-0b-plan.md` §3.7
 - 证据：`docs/zcode-output/evidence/electron-multiscreen/0A/zero-change-tools-check.md`（T1–T4）
 
 > 本方案供现场人工执行（`0A-README` 的 M1–M6）。本批不执行现场采集，不修改代码，不修改任何现场配置。
@@ -45,7 +47,7 @@
 
 1. **冷缓存**：按全局快捷键 `CommandOrControl+Shift+Delete`（`index.js:1199-1209`，调用 `clearCache()` `index.js:355-393`，会清 HTTP 缓存、CacheStorage/ServiceWorker/文件系统以及 Cookie）→ 关闭应用 → 启动 → 登录。
 2. **热缓存**：不清缓存，重启应用 → 登录。
-3. **单屏对照**：把 `C:\Metrolic\iscs.ini` 的 `multiScreen=false` → 热缓存 → 登录；**测完立即还原为 `true`**（修改前先备份原文件，还原后核对配置）。
+3. **单屏对照**：【2026-12-31 修订｜P1-5】**修改前完整备份** `C:\Metrolic\iscs.ini` → **只改 `multiScreen` 一个字段**（现场原值 → `false`）→ 热缓存 → 登录 → 测完**从备份恢复原始值**（不写死 `true`——现场原值以备份为准，若原值本非 `true` 或键缺失，按备份还原）→ 恢复后与备份逐行比对，确认 protocol/host/port/path、width/height/fullscreen、clearCacheOnStartup 等其他字段未变。
    - `multiScreen=false` 时 `createWindowOnScreen` 只保留主窗口并提前返回（`index.js:1012-1015`）。
 4. 三组各 3 轮，取中位数（V1.2 §6.1）。
 
@@ -60,7 +62,8 @@
 | 代号 | 含义 |
 | --- | --- |
 | T_app | 启动到登录页可见 |
-| T0 | 点击登录的那一帧（主屏登录成功、开始离开登录页进入业务页面的时刻；V1.2 §3.1） |
+| T_login_click | 点击登录的那一帧；零改动录屏可逐帧直接记录【2026-12-31 修订｜P1-4】 |
+| T0 | 主屏登录成功、开始离开登录页进入业务页面的时刻（V1.2 §3.1）。来源标注：精确值待批 2 `[ScreenPerf]` 日志；零改动轮次只能取 T_login_click 之后最近的路由切换帧近似，记录时须注明「近似」，不得与 T_login_click 混用【2026-12-31 修订｜P1-4】 |
 | T_main | 主屏业务布局可见 |
 | T_main_hmi | 主屏组态图可见 |
 | T_ext_k | 第 k 块副屏组态图可见 |
@@ -113,7 +116,7 @@ powershell -ExecutionPolicy Bypass -File sample-metro-perf.ps1 -ProcName "Tianji
   1. GPU 计数器集改为「Paths 中存在 `*Utilization*` 或 `*利用*` 路径」的集合（草案取 `Get-Counter -ListSet '*GPU*' | Select-Object -First 1`，本机取到 `GPU Local Adapter Memory` 导致 GPU 列恒空）；
   2. 新增 `-GpuEverySeconds`（默认 5 秒）降低 GPU 采集频率（单次 `Get-Counter` 约 1.5 秒，否则 1s 周期无法维持）；
   3. 其余逻辑与草案一致。
-- `gpu_engine_pct` 为按 pid 对引擎实例的 `Utilization Percentage` 求和（每引擎 0–100；多引擎同时忙时可能超过 100【推断】）；`cpu_pct_of_machine` 为占整机百分比（分母为逻辑核数，T3 实测验证）。
+- `gpu_engine_pct` 口径【2026-12-31 修订｜P2-8】：按 PID 对 GPU Engine 利用率（`Utilization Percentage`）求和，每引擎 0–100，合计**可超过 100，不等于整块 GPU 的利用率**；判读结合任务管理器 GPU 页、WebGL renderer 字符串（`0A-05` §3.1）与 `getGPUFeatureStatus()` 功能状态一起看（脚本本身不改，Q8）。`cpu_pct_of_machine` 为占整机百分比（分母为逻辑核数，T3 实测验证）。
 
 ```powershell
 # sample-metro-perf.ps1 —— 每秒记录各进程的 CPU / 内存 / GPU 占用，输出 CSV
@@ -195,19 +198,20 @@ Write-Host "done -> $Out"
 
 ### 8.1 基线轮次表（每组 3 轮，填入秒数/记录）
 
-| 组别 | 轮次 | T_app | T0 | T_main | T_main_hmi | T_ext_k（列各屏） | T_all | 卡顿（是/否+时长） | 切换（主观+秒） | 异常 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| A 原始-冷缓存 | 1 | | | | | | | | | |
-| A 原始-冷缓存 | 2 | | | | | | | | | |
-| A 原始-冷缓存 | 3 | | | | | | | | | |
-| A 原始-热缓存 | 1 | | | | | | | | | |
-| A 原始-热缓存 | 2 | | | | | | | | | |
-| A 原始-热缓存 | 3 | | | | | | | | | |
-| 单屏对照-热缓存 | 1 | | | | | | | | | |
-| 单屏对照-热缓存 | 2 | | | | | | | | | |
-| 单屏对照-热缓存 | 3 | | | | | | | | | |
+| 组别 | 轮次 | T_app | T_login_click | T0（来源见下注） | T_main | T_main_hmi | T_ext_k（列各屏） | T_all | 卡顿（是/否+时长） | 切换（主观+秒） | 异常 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A 原始-冷缓存 | 1 | | | | | | | | | | |
+| A 原始-冷缓存 | 2 | | | | | | | | | | |
+| A 原始-冷缓存 | 3 | | | | | | | | | | |
+| A 原始-热缓存 | 1 | | | | | | | | | | |
+| A 原始-热缓存 | 2 | | | | | | | | | | |
+| A 原始-热缓存 | 3 | | | | | | | | | | |
+| 单屏对照-热缓存 | 1 | | | | | | | | | | |
+| 单屏对照-热缓存 | 2 | | | | | | | | | | |
+| 单屏对照-热缓存 | 3 | | | | | | | | | | |
 
 - 组内三轮取中位数比较（V1.2 §6.1）。
+- **【2026-12-31 修订｜P1-4】**`T_login_click`（点击登录的帧）零改动录屏直接可测；T0 精确值待批 2 `[ScreenPerf]` 日志——零改动轮次填「近似值 + 注记（T_login_click 后最近路由切换帧）」，两列不得混填。
 
 ### 8.2 资源峰值与稳态（来自采样 CSV）
 
@@ -254,6 +258,6 @@ V1.2 §6.3 初步验收目标（最终阈值结合原始基线与业务要求确
 
 - 零改动拿不到 `dom-ready` / `did-finish-load` / `did-fail-load` 时间线；需批 2 `[ScreenPerf]` 日志（单独批准）。
 - 打包后的 GUI exe 主进程 stdout 重定向未在本机实测，需现场先验证；若不可用，现有 `[Screen]` 日志只能靠批 2 替代。
-- 单屏对照需要临时修改 `C:\Metrolic\iscs.ini`，务必先备份并在测完还原 `multiScreen=true`（本批不执行该修改）。
+- 单屏对照需要临时修改 `C:\Metrolic\iscs.ini`：修改前完整备份、只改 `multiScreen`、测完**恢复备份中的原始值**（不写死 `true`）、恢复后与备份比对确认其他字段未变【2026-12-31 修订｜P1-5】（本批不执行该修改）。
 - T4（真实 `index.js` 端到端复现 P0 链）未执行，待用户确认后单独执行。
 - 测量机若为远程桌面，数据只能作功能核对，不得作为验收基线（方案 R3）。

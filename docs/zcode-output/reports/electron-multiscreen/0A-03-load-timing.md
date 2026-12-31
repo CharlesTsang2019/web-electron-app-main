@@ -5,13 +5,16 @@
 - Web 仓库（只读参考）：`mainPlatform` 分支 `tianjin`，commit `5c425aa74`
 - 运行时：Electron 45.8.2 / Chromium 156.0.8078.159 / Node 24.24.0
 - 日期：2026-12-30
+- 修订：2026-12-31（0A-r1，按独立审查意见修订，逐条见文内「2026-12-31 修订」标记；已核实事实与行号未改写）
+- 基点说明：Electron `master` 已前移至 `6e77902`（`electron-dev-url-env` 合并），本报告行号仍指 `401e9c2`，换算规则见 `electron-multiscreen-0b-plan.md` §3.7
 - 证据：`docs/zcode-output/evidence/electron-multiscreen/0A/probe-navigation-events-45.8.2.log`（下称「探针日志」，64 行）
 
 > 约定：标「探针」的时序与探针日志行号逐行对应（URL 查询串按脱敏规则写成 `?projectId=<已脱敏>`，不影响事件顺序）；标「代码」的时序由 `index.js@401e9c2` 行号得出；推断项标【推断】。
 
 ## 1. 时间基准（V1.2 §3.1）
 
-- **T0**：主屏登录成功、开始离开登录页进入业务页面的时刻。在 `index.js` 语义中对应主窗口 `did-navigate-in-page` 触发 `onNavigated` → `expandOtherDisplays` 的瞬间（`index.js:1071-1075`、`:1095-1098`）；探针中为第 15 行（+671ms）至第 16 行（+672ms）。
+- **T0**：主屏登录成功、开始离开登录页进入业务页面的时刻。在 `index.js` 语义中对应主窗口 `did-navigate-in-page` 触发 `onNavigated` → `expandOtherDisplays` 的瞬间（`index.js:1071-1075`、`:1095-1098`）；探针中为第 15 行（+671ms）至第 16 行（+672ms）。**【2026-12-31 修订｜P1-4】T0 的精确值只能由批 2 `[ScreenPerf]` 日志（导航事件时间戳）捕获；零改动录屏无法直接观测 T0 本身。**
+- **T_login_click**【2026-12-31 修订｜P1-4】：用户点击登录按钮的那一帧，零改动录屏可回看逐帧定位。它与 T0 相差「登录接口耗时 + 路由提交」，两者不可混用；零改动轮次以 T_login_click 为主观测点，T0 待批 2 补齐（`0A-07` §6/§8.1 已同步）。
 - 需要区分的时间点（V1.2 §3.1）：导航完成时间 / DOM 可用时间 / 业务接口完成时间 / 组态图可见时间 / 用户可操作时间。**不能把 `did-finish-load` 直接视为业务就绪**（V1.2 §3.1）。
 - 原始代码可观测性现状：
   - 主屏登录是 SPA 同文档导航：登录后**没有**新的 `dom-ready` 或 `did-finish-load`（探针日志第 13–18 行）【已核实】。
@@ -109,6 +112,8 @@ expandOtherDisplays(currentUrl)                index.js:1095-1118
 
 关键结论：
 
+- **【2026-12-31 修订｜P2-7】本节结论四级分级**：①事件顺序——探针已验证（导航→展开决策 1ms、全部副屏同 tick 启动；1ms 只是先后证据，**不是性能数据**）；②展开调用关系——代码已验证（同 tick 同步循环建窗 + `loadURL`，见下图 `expandOtherDisplays` 段）；③资源竞争程度——未测（归 `0A-04` H1/H3/H4、`0A-07` 现场采集）；④主屏业务组件挂载时刻——未测（只能确定晚于探针第 15 行）。以下条目属①②与④的近似表述。
+
 - 展开决策与 `did-navigate-in-page` 间隔 1ms（第 15 行 +671ms → 第 16 行 +672ms），且全部副屏在同一 tick 内开始加载（第 16–18 行同为 +672ms）【已核实】探针日志第 15–18 行 + `index.js:1101-1117`。
 - 主屏登录后没有新的 `did-navigate` / `dom-ready` / `did-finish-load`；此后只有 Web 端 SPA 路由切换、`HtmlWrapper` 加载 iframe `/web/main2.html`（`HtmlWrapper.tsx:14`、`:29-42`）与组态图渲染（`main2.html` 480 行、13,698 字节）【已核实】探针日志第 13–18 行 + Web 侧代码行号。
 - 主屏业务组件挂载、路由 chunk 与 iframe 加载完成的具体时刻，探针未直接测量（白屏页无业务资源）；只能确定其晚于第 15 行【推断】。
@@ -167,6 +172,7 @@ index.js 在此序列上的行为：
 
 - DNS 不可达形态（探针第 40–49 行）：`did-fail-provisional-load`/`did-fail-load` 约 11.3 秒后才出现（第 43 行 +16157ms，-105 `ERR_NAME_NOT_RESOLVED`），随后同样 `dom-ready` → `did-finish-load` → `loadURL` reject → `did-stop-loading`，`getURL()` 仍为目标 URL（第 49 行）【已核实】。
 - 关键点：失败页没有 `did-navigate`，但 `did-finish-load` 照常触发；`getURL()` 返回目标 http URL 而非错误页地址【已核实】探针日志第 33–39、43–49、50–52 行。
+- **【2026-12-31 修订｜P0-2/P2-7】错误类型标注**：情况 A（第 30–39 行）加载的是**端口 1**，错误码 `-312` 为 `ERR_UNSAFE_PORT`（Chromium 拦截不安全端口），**不是**连接拒绝；情况 D（第 40–49 行）为 DNS 解析失败 `-105 ERR_NAME_NOT_RESOLVED`。「登录 URL + 连接拒绝」的组合尚未覆盖（探针 G 待补，未执行，见 `0A-README` 未解决问题 10）。
 
 ### 2.5 业务 URL 加载失败（错误页兜底展开，探针日志第 53–63 行）
 
@@ -189,6 +195,7 @@ index.js 在此序列上的行为：
 ```
 
 - 对照：单窗口已提交过页面后再 `loadURL` 到不可达端口（探针第 19–29 行，-312）事件序列相同（第 23–29 行），`getURL()` 仍是尝试目标（第 29 行）【已核实】。
+- **【2026-12-31 修订｜P0-2/P2-7】错误类型标注**：情况 F（第 53–63 行）在安全动态端口 14155 上复现的是 `-102 ERR_CONNECTION_REFUSED`，但探测目标是**业务 URL**；「登录 URL + 连接拒绝」（探针 G）未执行，该形态下登录页场景的错误页兜底行为待补测。
 
 ## 3. 与多屏相关的窗口创建/注入/监听时间线（代码）
 

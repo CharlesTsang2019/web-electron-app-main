@@ -5,6 +5,8 @@
 - Web 仓库（只读参考）：`mainPlatform` 分支 `tianjin`，commit `5c425aa74`
 - 运行时：Electron 45.8.2 / Chromium 156.0.8078.159 / Node 24.24.0
 - 日期：2026-12-30
+- 修订：2026-12-31（0A-r1，按独立审查意见修订，逐条见文内「2026-12-31 修订」标记；已核实事实与行号未改写）
+- 基点说明：Electron `master` 已前移至 `6e77902`（`electron-dev-url-env` 合并），本报告行号仍指 `401e9c2`，换算规则见 `electron-multiscreen-0b-plan.md` §3.7
 
 > 本方案为零改动采集，需在现场执行（`0A-07` 的 M3）；单独一轮「带工具」的采集，**不计入计时**（方案 §4.2 D6）。
 
@@ -35,7 +37,7 @@
    - 汇总请求数与传输量（总大小 / transferred）；
    - Size 列 `(disk cache)` 占比；
    - 按 Time 排序前 10 是静态资源还是接口；
-   - `umi.*.js` 的 Timing 中 `Stalled` / `Queueing`（HTTP/1.1 每主机 6 连接竞争指征）；
+   - `umi.*.js` 的 Timing 中 `Stalled` / `Queueing`（**同一 Session 连接池争抢指征**【2026-12-31 修订｜P1-6】：所有窗口共用 `defaultSession`（`index.js:763` 注释、`:790-797` 无 `partition`），是同一连接池的争抢，不是按窗口相乘）；
    - 主文档是否出现两次加载；
    - WS 过滤下的连接数；
    - 同一静态资源是否被多个窗口各下载一次（对照主窗口与副屏两个面板/Preserve log）。
@@ -62,7 +64,7 @@
 | 观察 | 对应假设 | 说明 |
 | --- | --- | --- |
 | Size 列 `(disk cache)` 占比低、冷/热差异大 | H3（网络争抢/缓存失效） | 联调环境无 `Cache-Control`；现场复核 |
-| `umi.*.js` 的 Stalled / Queueing 明显 | H3（HTTP/1.1 6 连接竞争） | 对照单屏与多屏 |
+| `umi.*.js` 的 Stalled / Queueing 明显 | H3（同一 Session 连接池争抢【2026-12-31 修订｜P1-6】） | 对照单屏与多屏；是否明显以 Network Timing 实测为准 |
 | 同一静态资源每个窗口各下载一次 | H3 / H4（固定成本 ×N） | 主窗口与副屏面板对照 |
 | 主文档出现两次 | H3 / H7（清理重载/重试） | 结合 T1 主进程日志或批 2 日志 |
 | 接口 Waiting（TTFB）集中于登录后 | H5（后端集中爆发/慢请求） | 对齐 T0 前后 |

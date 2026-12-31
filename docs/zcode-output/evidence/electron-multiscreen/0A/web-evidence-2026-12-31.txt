@@ -1,0 +1,104 @@
+electron-multiscreen-perf / 0A-r1（B0）Web 证据核对 —— 生成于 2026-12-31
+======================================================================
+
+用途：吸收独立审查条目「三-2 Web 证据 SHA」（electron-multiscreen-0b-plan.md §3.3），
+按 §3.4 末段要求在 B0 执行当日重新核对 0A 报告引用的 Web 文件 blob，并给出关键行
+git show 摘录。配套正文：0A-README「Web 证据 blob 核对表」、0A-01 §5.5。
+
+方法与输入：
+- Web 仓库：E:\zps\web_project\React\web\web（分支 tianjin）。执行当日 HEAD =
+  2a641233b6ceb622efcf4caf4940c158f354c394（= origin/tianjin，fetch 核对当日；
+  本任务对 Web 代码零改动）。
+- 命令：git rev-parse <sha>:mainPlatform/<文件>（blob 短哈希）；
+  git show <sha>:mainPlatform/<文件>（按 awk NR 取行）。
+- 核对基点（4 个）：5c425aa74（0A 调研基点）、5988b4eae（git-state.txt 记录的
+  实施时 HEAD）、b8f37cf44（lock-screen-error-mapping 合并）、2a641233b（当日 HEAD）。
+
+脱敏（0B 方案 §4.1 / R5 / §10.6 D4 最严口径）：
+- MAC 默认值字面量 → <默认值已脱敏>；
+- request.js 的 token 字段名 → <token字段名已脱敏>（字段名而非值；该字样与 D4 红线
+  正则冲突，故一并脱敏，摘录保留行号与其余结构，可按行号回源仓库核对原文）；
+- projectId：摘录中只出现模板变量（${urlProjectId}、${projectData.projectId}），
+  无具体值；查询串一律写作 ?projectId=<已脱敏>。
+
+一、blob 核对表（短哈希；4 基点核对结果与 0B 方案 §3.4 表一致）
+
+1. src/pages/metro/login/index.tsx
+   blob @5c425aa74 = @5988b4eae = @b8f37cf44: 5624a90a69；@2a641233b: 33fa3c9b08
+   漂移原因：2a641233b（request-error-log-redact）删除了原 :221 的一行日志。
+   所引语句行号：:283→:282、:344→:343、:396→:395；:110、:119 不变。内容未变。
+2. src/pages/metro/main/HtmlWrapper.tsx
+   blob 四基点同为 6a6b5be8cf；行号无漂移。
+3. src/utils/request.js
+   blob @5c425aa74 = @5988b4eae = @b8f37cf44: f46e8a7101；@2a641233b: f3f715b8de
+   漂移原因：2a641233b 改了错误处理（+5 行）。
+   所引语句行号：:50→:55、:76→:82、:88-107→:94-113。内容未变。
+4. config/route/screen.js —— blob 四基点同为 8c1a6448a7；无漂移。
+5. public/main2.html —— blob 四基点同为 f157623e6b；无漂移。
+6. src/models/base.js —— blob 四基点同为 ecff8d30d6；无漂移。
+7. src/components/layout/HubLayout/hooks/useOnlineTimer.js
+   blob 四基点同为 7ff00b8641；无漂移。
+8. src/components/layout/HubLayout/components/LockScreen.jsx
+   blob @5c425aa74 = @5988b4eae: 423dba8086；@b8f37cf44 = @2a641233b: b7162002f7
+   漂移原因：b8f37cf44（lock-screen-error-mapping，+5/−2）。所引语句行号：:114→:115。
+
+二、关键行 git show 摘录（行号 = 5c425aa74；括注当日 HEAD 2a641233b 对应行号；
+    已按上文脱敏规则处理，其余为原样代码行）
+
+[1] src/pages/metro/login/index.tsx
+:110:       setMainUrl(`/screen/index/metroMain/${urlProjectId}`);
+:119:             setMainUrl(`/screen/index/metroMain/${projectData.projectId}`);
+:283:         macAddress: localStorage.getItem('mac') || '<默认值已脱敏>', // 通过localStorage获取MAC地址，获取不到时使用默认值   （现 :282）
+:344:           history.replace(mainUrl);   （现 :343）
+:396:                   history.replace(mainUrl);   （现 :395）
+
+[2] src/utils/request.js
+:50:         window.location.href = `${window.location.origin}/${platformNameTag}/user/login`;   （现 :55；401 整页跳转目标）
+:76:   credentials: 'include', // 默认请求是否带上cookie   （现 :82）
+:88-107（现 :94-113）自 localStorage 取登录令牌的三段分支（token 字段名已脱敏）：
+:88:       localStorage.getItem('projectCurrentUser') &&
+:89:       JSON.parse(localStorage.getItem('projectCurrentUser')).<token字段名已脱敏>;
+:90:     if (!<token字段名已脱敏>) {
+:91:       <token字段名已脱敏> =
+:92:         localStorage.getItem('currentUser') &&
+:93:         JSON.parse(localStorage.getItem('currentUser')).<token字段名已脱敏>;
+:94:     }
+:95:   } else if (prefix == 'project') {
+:96:     <token字段名已脱敏> =
+:97:       localStorage.getItem('projectCurrentUser') &&
+:98:       JSON.parse(localStorage.getItem('projectCurrentUser')).<token字段名已脱敏>;
+:99:     if (!<token字段名已脱敏>) {
+:100:       <token字段名已脱敏> =
+:101:         localStorage.getItem('currentUser') &&
+:102:         JSON.parse(localStorage.getItem('currentUser')).<token字段名已脱敏>;
+:103:     }
+:104:   } else {
+:105:     <token字段名已脱敏> =
+:106:       localStorage.getItem('currentUser') &&
+:107:       JSON.parse(localStorage.getItem('currentUser')).<token字段名已脱敏>;
+
+[3] src/components/layout/HubLayout/components/LockScreen.jsx
+:114:           macAddress: localStorage.getItem('mac') || '<默认值已脱敏>',   （现 :115）
+
+[4] src/pages/metro/main/HtmlWrapper.tsx（两基点行号一致）
+:14:     return customSrc || '/web/main2.html'; // 默认值
+:29:       <iframe
+:30:         key={iframeSrc}
+:31:         ref={iframeRef}
+:32:         src={iframeSrc}
+:33:         style={{
+:34:           width: '100%',
+:35:           height: '100%',
+:36:           border: 'none',
+:37:           margin: 0,
+:38:           padding: 0,
+:39:           display: 'block',
+:40:         }}
+:41:         title="天津地铁B1线综合监控系统"
+:42:       />
+
+三、结论
+- 0A 报告所引 8 个 Web 文件的语句内容在 5c425aa74 / 5988b4eae / b8f37cf44 / 2a641233b
+  四个基点上全部未变（摘录行与当日 HEAD 按括注行号逐行一致）；login/index.tsx、
+  request.js、LockScreen.jsx 三个文件因别处改动产生行号漂移，换算见「一」。
+- 0A 正文引用一律沿用 5c425aa74 行号；tianjin 继续前移时按本文件头部命令重跑核对。

@@ -5,6 +5,8 @@
 - Web 仓库（只读参考）：`mainPlatform` 分支 `tianjin`，commit `5c425aa74`
 - 运行时：Electron 45.8.2 / Chromium 156.0.8078.159 / Node 24.24.0
 - 日期：2026-12-30
+- 修订：2026-12-31（0A-r1，按独立审查意见修订，逐条见文内「2026-12-31 修订」标记；已核实事实与行号未改写）
+- 基点说明：Electron `master` 已前移至 `6e77902`（`electron-dev-url-env` 合并），本报告行号仍指 `401e9c2`，换算规则见 `electron-multiscreen-0b-plan.md` §3.7
 - 证据：`docs/zcode-output/evidence/electron-multiscreen/0A/zero-change-tools-check.md`（T1–T4）、`probe-navigation-events-45.8.2.log`
 
 > 本交付物只设计诊断方案与批 2 日志规格，不修改业务代码（V1.2 §3.8）；批 2 的诊断日志实施需单独批准（V1.2 §九）。
@@ -62,6 +64,7 @@
   - 列：`time,pid,type,cpu_pct_of_machine,working_set_mb,gpu_engine_pct`；
   - `cpu_pct_of_machine` = 占**整机**百分比（分母为逻辑核数；本机实测验证见 `zero-change-tools-check.md` T3 第 4 条）；
   - GPU 列：`GPU Engine(*)\Utilization Percentage`，按 pid 对引擎实例求和，`CookedValue` 为每引擎百分比（T3 第 2 条）；每 `-GpuEverySeconds` 秒采一次（T3 第 3 条：单次约 1.5s）。
+  - **`gpu_engine_pct` 口径【2026-12-31 修订｜P2-8】**：按 PID 对 GPU Engine 利用率求和，每引擎 0–100，合计**可超过 100，不等于整块 GPU 的利用率**；判读宜结合任务管理器 GPU 页、WebGL renderer 字符串（§3.1）与 `app.getGPUFeatureStatus()`（功能状态、非利用率）一起看。
 - 备选（无脚本）：任务管理器手动记录各 `Tianjin Metro` 进程的 CPU/内存/GPU（精度较低，仅作对照）。
 
 采样点（V1.2 §3.3）：
@@ -84,7 +87,7 @@
 
 | 指标 | 零改动采集 | 批 2 日志（§4.3） |
 | --- | --- | --- |
-| GPU 状态 | DevTools Console 执行 WebGL renderer 片段（第 3.1 节）；或 `window.open('chrome://gpu')`（**实测不可用**，T2） | `app.getGPUFeatureStatus()` 启动时一次；`app.getGPUInfo('basic')` |
+| GPU 状态 | DevTools Console 执行 WebGL renderer 片段（第 3.1 节）；或 `window.open('chrome://gpu')`（**实测不可用**，T2） | `app.getGPUFeatureStatus()` 启动时一次；`app.getGPUInfo('basic')`（两者是**功能状态**不是实时利用率【2026-12-31 修订｜P2-8】；利用率仍靠采样脚本，口径见 §3.2） |
 | CPU / 内存 | 采样脚本按进程类型每秒一行；或任务管理器手动记录 | `app.getAppMetrics()` 每 1s 一次 |
 | Renderer 生命周期 | 现象观察：白屏、「页面崩溃」、无响应 | `render-process-gone`、`unresponsive` / `responsive`、`child-process-gone` |
 | 导航时序 | 仅人工可见时间；`dom-ready` / `did-finish-load` 零改动拿不到 | 每窗口导航事件打时间戳 |
@@ -96,6 +99,7 @@
 - 字段：时间戳（ISO 毫秒 + 距应用就绪的毫秒数）、窗口标识（`main` / `ext-<displayId>` / `preview`）、显示器 id、导航任务 id、事件类型。
 - 事件：`app-ready`、`win-created`、`did-start-navigation`、`did-navigate`、`did-navigate-in-page`、`dom-ready`、`did-finish-load`、`did-fail-load`（含 `isMainFrame`、错误码）、`inject-start/skip/done`、`expand-start/end`、`logout`、`render-process-gone`、`unresponsive`、`responsive`、`child-process-gone`、`gpu-status`、`metrics`。
 - `metrics` 行：启动窗口期每 1s（T0 前后各 30s），之后每 30s；内容为按进程类型汇总的 CPU 均值与工作集。
+- **【2026-12-31 修订｜P2-8】**`gpu-status` 行记录 `app.getGPUFeatureStatus()` / `app.getGPUInfo('basic')` 的 **GPU 功能状态**（是否软件渲染回退等），不是实时利用率；利用率数据仍来自独立采样脚本的 `gpu_engine_pct`（口径见 §3.2：每引擎 0–100、按 PID 求和可超 100）。
 - 脱敏：URL 一律去掉查询串；不写 Cookie、Token、localStorage 值、MAC。
 - 写入：`fs.promises.appendFile` + 单飞队列；按天轮转，保留 7 天，启动时清理。
 - 开销：正式基线须记录诊断开销，各对照组使用同一诊断配置（V1.2 §3.7）。
@@ -105,7 +109,7 @@
 
 - 附录 A 采样脚本可运行（`-ProcName electron`）：CSV 表头/进程类型/内存列正常；`cpu_pct_of_machine` 为整机百分比（4 逻辑核实测：烧约 60% 单核时 browser 行 5.6 → 10.3 → 11.1 → 12.2；修正版另一轮 3.6 → 10.9 → 12.8 → 13.0）。
 - GPU 列缺陷与修正：`Get-Counter -ListSet '*GPU*' | Select-Object -First 1` 取到 `GPU Local Adapter Memory`（无 Utilization 路径）导致 GPU 列恒空；改为选择含 `*Utilization*`/`*利用*` 路径的集合（本机 `GPU Engine`，路径 `\GPU Engine(*)\Utilization Percentage`，实例名 `pid_<pid>_luid_..._engtype_...`，`pid_(\d+)_` 可匹配），一次采样 255 实例、耗时约 1.44–1.56s。
-- `CookedValue` 量纲：每引擎利用率百分比（0–100）；空闲桌面实测 0–8.8。按 pid 对引擎实例求和；多引擎同时忙时可能超过 100【推断】。
+- `CookedValue` 量纲：每引擎利用率百分比（0–100）；空闲桌面实测 0–8.8。按 pid 对引擎实例求和。**【2026-12-31 修订｜P2-8】口径说明**：一个 PID 的多引擎合计可超过 100，该列**不等于整块 GPU 的利用率**；判读应结合任务管理器 GPU 页、WebGL renderer 字符串与 `getGPUFeatureStatus()` 功能状态一起看（对应 0A-04 H2 的软件渲染核对）。
 - 采样周期：不采 GPU 时约 1.02–1.15s；采 GPU 的轮次约 2.5s；修正版每 `-GpuEverySeconds`（默认 5s）采一次 GPU，GPU 轮次约 3.5s。
 - PowerShell 5.1 需 UTF-8 with BOM 保存含中文正则的脚本（否则可能 `UnexpectedToken`）；详见 `zero-change-tools-check.md` T3。
 
