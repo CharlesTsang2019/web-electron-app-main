@@ -839,7 +839,7 @@ function attachNavTracker (webContents) {
   navStates.set(webContents, state);
 
   // E45.8.2 起首参是 details 对象（url/isSameDocument/isMainFrame），位置参数已弃用
-  webContents.on('did-start-navigation', (event, details) => {
+  webContents.on('did-start-navigation', (details) => {
     const d = details || {};
     onStartNavigation(state, { isMainFrame: d.isMainFrame, isSameDocument: d.isSameDocument });
   });
