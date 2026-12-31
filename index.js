@@ -106,6 +106,10 @@ const CONFIG_PATH = process.platform === 'win32'
   : '/etc/Metrolic/iscs.ini';
 const DEFAULT_URL = 'http://10.140.100.1:31800/web/metro/login?projectId=29c3abf1-d585-4731-b92f-46f8fed67f75';
 
+// 成功日志按配置版本只打一次（审查 P2）：INI 未变时 loadIniConfig 返回同一冻结对象，
+// 仅 INI 变更重新读盘得到新对象时再打一次
+let appLoggedConfig = null;
+
 // 读取外部配置并拼接登录页 URL；失败则回退默认 URL
 function getAppConfig () {
 
@@ -116,8 +120,8 @@ function getAppConfig () {
   }
 
   try {
-    // F4：INI 读取按文件变化缓存，成功日志仅在真正读盘（loaded）时打印
-    const { config, loaded } = loadIniConfig(CONFIG_PATH);
+    // F4：INI 读取按文件变化缓存；成功日志按配置版本只打一次（未变文件返回同一冻结对象）
+    const { config } = loadIniConfig(CONFIG_PATH);
     if (!config) {
       console.warn(`[配置] 未找到配置文件 ${CONFIG_PATH}，使用默认地址。`);
       return DEFAULT_URL;
@@ -134,7 +138,10 @@ function getAppConfig () {
     }
 
     const url = `${protocol}://${host}:${port}${urlPath}?projectId=${projectId}`;
-    if (loaded) console.log(`[配置] 已加载配置文件，登录地址：${urlForLog(url)}`);
+    if (config !== appLoggedConfig) {
+      console.log(`[配置] 已加载配置文件，登录地址：${urlForLog(url)}`);
+      appLoggedConfig = config;
+    }
     return url;
   } catch (error) {
     console.error("[配置] 读取配置文件失败，使用默认地址。", error);
@@ -263,10 +270,13 @@ function getMacAddress () {
 // 从 C:\Metrolic\iscs.ini 读取，0 为中心，从 1 开始为车站，可为多个。
 // 返回字符串数组，例如 ['0'] 或 ['1','2','3']；读取失败回退默认值 ['0']。
 // ============================================================
+// 成功日志按配置版本只打一次（审查 P2）：INI 未变时 loadIniConfig 返回同一冻结对象
+let stationLoggedConfig = null;
+
 function getStationIds () {
   try {
-    // F4：INI 读取按文件变化缓存，成功日志仅在真正读盘（loaded）时打印
-    const { config, loaded } = loadIniConfig(CONFIG_PATH);
+    // F4：INI 读取按文件变化缓存；成功日志按配置版本只打一次（未变文件返回同一冻结对象）
+    const { config } = loadIniConfig(CONFIG_PATH);
     if (!config) {
       console.warn(`[Station] 未找到配置文件 ${CONFIG_PATH}，使用默认值 [${DEFAULT_STATION_ID}]。`);
       return [DEFAULT_STATION_ID];
@@ -288,7 +298,10 @@ function getStationIds () {
       return [DEFAULT_STATION_ID];
     }
 
-    if (loaded) console.log(`[Station] 已加载 stationId：${ids.join(',')}`);
+    if (config !== stationLoggedConfig) {
+      console.log(`[Station] 已加载 stationId：${ids.join(',')}`);
+      stationLoggedConfig = config;
+    }
     return ids;
   } catch (error) {
     console.error('[Station] 读取 stationId 失败，使用默认值。', error);
@@ -322,6 +335,10 @@ function parseBool (value, fallback) {
   return ['true', '1', 'yes', 'on'].includes(value.toLowerCase());
 }
 
+// 成功日志按配置版本只打一次（审查 P2）：INI 未变时 loadIniConfig 返回同一冻结对象；
+// 无文件时以 DEFAULT_SCREEN_CONFIG 标记「默认配置版本」（建议 S4），同样只打一次
+let screenLoggedConfig = null;
+
 function getScreenConfig () {
   // 默认值
   const cfg = {
@@ -332,16 +349,24 @@ function getScreenConfig () {
   };
 
   try {
-    // F4：INI 读取按文件变化缓存，成功日志仅在真正读盘（loaded）时打印
-    const { config, loaded } = loadIniConfig(CONFIG_PATH);
+    // F4：INI 读取按文件变化缓存；成功日志按配置版本只打一次（未变文件返回同一冻结对象）
+    const { config } = loadIniConfig(CONFIG_PATH);
     if (config) {
       cfg.multiScreen = parseBool(config.multiScreen, cfg.multiScreen);
       cfg.width = parseInt(config.width, 10) || cfg.width;
       cfg.height = parseInt(config.height, 10) || cfg.height;
       cfg.fullscreen = parseBool(config.fullscreen, cfg.fullscreen);
-      if (loaded) console.log(`[Screen] 已加载分屏配置：${JSON.stringify(cfg)}`);
+      if (config !== screenLoggedConfig) {
+        console.log(`[Screen] 已加载分屏配置：${JSON.stringify(cfg)}`);
+        screenLoggedConfig = config;
+      }
     } else {
       console.warn(`[Screen] 未找到配置文件 ${CONFIG_PATH}，使用默认分屏配置。`);
+      // S4：无文件时的有效配置（默认值）也按配置版本只打一次，便于现场日志排查
+      if (screenLoggedConfig !== DEFAULT_SCREEN_CONFIG) {
+        console.log(`[Screen] 当前分屏配置：${JSON.stringify(cfg)}`);
+        screenLoggedConfig = DEFAULT_SCREEN_CONFIG;
+      }
     }
   } catch (error) {
     console.error('[Screen] 读取分屏配置失败，使用默认配置。', error);
