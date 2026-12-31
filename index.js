@@ -174,7 +174,7 @@ function prewarmEntry (url) {
   const warm = session.defaultSession
     .fetch(url, { cache: 'reload' })
     .then(res => res.arrayBuffer()) // 读完响应体，确保缓存条目完整写入
-    .then(() => console.log(`[入口] 已刷新入口缓存：${url}`))
+    .then(() => console.log(`[入口] 已刷新入口缓存：${urlForLog(url)}`))
     .catch(error => console.warn('[入口] 刷新入口缓存失败，按常规加载：', error.message));
   const timeout = new Promise(resolve => {
     timer = setTimeout(resolve, ENTRY_PREWARM_TIMEOUT_MS);
