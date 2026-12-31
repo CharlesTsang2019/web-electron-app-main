@@ -121,9 +121,24 @@ sudo chmod 644 /etc/Metrolic/iscs.ini
 配置字段说明见 [`iscs.ini`](iscs.ini) 内注释（`protocol` / `host` / `port` / `path` / `projectId` / `stationId` / 分屏配置）。
 
 ## 运行应用
+按外部配置 `C:\Metrolic\iscs.ini`（Linux / macOS：`/etc/Metrolic/iscs.ini`）加载登录页；未配置时回退内置默认地址。
 ```bash
 npm start
+# Windows（设置 UTF-8 编码）
+npm run start:win
 ```
+
+## 本地开发（加载本机 React 开发页）
+先启动前端工程（mainPlatform）的 Umi Dev，再复制模板并按本机情况修改地址：
+```bash
+cp .env.example .env.local   # Windows cmd：copy .env.example .env.local
+npm run dev                  # macOS / Linux
+npm run dev:win              # Windows
+```
+- 开发地址取值优先级：系统环境变量 `METRO_DEV_URL` > 应用根目录 `.env.local` 的 `METRO_DEV_URL` > 内置默认地址；须为 http/https 绝对地址，非法值会打印警告并回退默认地址。
+- 本机 Umi Dev 端口或 IP 与默认值不同时，改 `.env.local` 里的 `METRO_DEV_URL`（每台开发机可能不同）。
+- `.env.local` 是本机私有文件，已被 `.gitignore` 忽略，也不会进入安装包；模板见 [`.env.example`](.env.example)。
+- 仅「未打包运行 且 `METRO_DEV=1`」时走开发地址；`npm start` 与打包产物始终走 `iscs.ini` 配置。
 
 ## 构建应用
 
@@ -186,8 +201,10 @@ chmod +x scripts/create-shortcut.sh
 ### 打包脚本一览
 | 命令 | 说明 |
 | ---- | ---- |
-| `npm start` | 开发态运行（跨平台） |
-| `npm run start:win` | Windows 下运行（设置 UTF-8 编码） |
+| `npm start` | 按 `iscs.ini` 配置运行（跨平台） |
+| `npm run start:win` | Windows 下按 `iscs.ini` 配置运行（设置 UTF-8 编码） |
+| `npm run dev` | 开发态运行，加载本机 React 开发页（跨平台） |
+| `npm run dev:win` | Windows 下开发态运行（设置 UTF-8 编码并启用 `METRO_DEV`） |
 | `npm run build` | 按 `build` 配置打包（默认 Windows） |
 | `npm run build:win` | 仅打包 Windows NSIS 安装包 |
 | `npm run build:linux` | 仅打包 Linux deb + AppImage |
@@ -202,6 +219,7 @@ chmod +x scripts/create-shortcut.sh
 - [`index.js`](index.js) — Electron 主进程逻辑（窗口、配置、MAC、分屏）
 - [`preload.js`](preload.js) — 预加载脚本（暴露关闭应用、清理缓存能力到渲染层）
 - [`iscs.ini`](iscs.ini) — 外部配置文件模板
+- [`.env.example`](.env.example) — 开发环境变量模板（复制为 `.env.local`，见「本地开发」）
 - [`build/icon.png`](build/icon.png) — Linux 打包图标
 
 ## 许可证

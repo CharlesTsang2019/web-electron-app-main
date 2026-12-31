@@ -11,6 +11,8 @@
   "scripts": {
     "start": "electron .",
     "start:win": "chcp 65001 && set \"ELECTRON_RUN_AS_NODE=\" && electron .",
+    "dev": "METRO_DEV=1 electron .",
+    "dev:win": "chcp 65001 && set \"METRO_DEV=1\" && set \"ELECTRON_RUN_AS_NODE=\" && electron .",
     "build": "electron-builder",
     "package": "electron-builder",
     "build:win": "electron-builder --win nsis",

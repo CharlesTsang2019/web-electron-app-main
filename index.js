@@ -24,10 +24,68 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { pathToFileURL } = require('url');
+const { parseEnv } = require('util');
 
+// ============================================================
 // 开发环境 React 页面地址
-const DEV_URL =
+// ------------------------------------------------------------
+// 仅在"未打包 且 METRO_DEV=1"时使用（见 getAppConfig），按以下优先级取第一个合法值：
+//   1. 系统环境变量 METRO_DEV_URL
+//   2. 应用根目录 .env.local 中的 METRO_DEV_URL（本机私有、不入库，模板见 .env.example）
+//   3. 下方内置默认地址
+// 地址须为 http/https 绝对地址（打印可信来源按该地址的 origin 推导，见 isTrustedPrintOrigin）；
+// 非法值打印警告并跳过，全部缺失或非法时回退默认地址。打包产物永不读取上述来源。
+// ============================================================
+const DEFAULT_DEV_URL =
   "http://localhost:8001/web/screen/index/metroMain/14701e1d-e577-49ba-81b8-10eef8a5afd0";
+const DEV_ENV_FILE = path.join(__dirname, '.env.local');
+
+// 读取并解析应用根目录的 .env.local；文件不存在或不可读时返回空对象（视为未配置）
+function readDevEnvFile () {
+  try {
+    return parseEnv(fs.readFileSync(DEV_ENV_FILE, 'utf-8'));
+  } catch (error) {
+    return {};
+  }
+}
+
+// 是否为 http/https 绝对地址（不含空白字符）
+function isHttpUrl (value) {
+  if (/\s/.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch (error) {
+    return false;
+  }
+}
+
+// 日志用：去掉查询串与哈希，避免把 URL 里可能带的凭据参数打进日志
+function urlForLog (value) {
+  return value.replace(/[?#].*$/, '');
+}
+
+// 按优先级解析开发地址。结果缓存：窗口加载与打印可信来源判定（isTrustedPrintOrigin）
+// 多次取值必须一致，运行中修改 .env.local 不生效，需重启应用
+let devUrlCache = null;
+function getDevUrl () {
+  if (devUrlCache) return devUrlCache;
+  const candidates = [
+    { source: '环境变量 METRO_DEV_URL', value: process.env.METRO_DEV_URL },
+    { source: '.env.local 的 METRO_DEV_URL', value: readDevEnvFile().METRO_DEV_URL }
+  ];
+  for (const { source, value } of candidates) {
+    const candidate = typeof value === 'string' ? value.trim() : '';
+    if (!candidate) continue;
+    if (isHttpUrl(candidate)) {
+      devUrlCache = { url: candidate, source };
+      return devUrlCache;
+    }
+    console.warn(`[开发环境] ${source} 不是合法的 http/https 地址（${urlForLog(candidate)}），已忽略。`);
+  }
+  devUrlCache = { url: DEFAULT_DEV_URL, source: '内置默认地址' };
+  return devUrlCache;
+}
 
 // ============================================================
 // 配置相关
@@ -67,8 +125,9 @@ function parseIni (content) {
 function getAppConfig () {
 
   if (!app.isPackaged && process.env.METRO_DEV === "1") {
-    console.log("[开发环境] 使用本地 React 页面：", DEV_URL);
-    return DEV_URL;
+    const devUrl = getDevUrl();
+    console.log(`[开发环境] 使用本地 React 页面（来源：${devUrl.source}）：`, urlForLog(devUrl.url));
+    return devUrl.url;
   }
 
   try {
@@ -484,7 +543,7 @@ function isPrintPreviewShortcut (input) {
   return !!primary && !other && !input.shift && !input.alt;
 }
 
-// 打印请求的可信来源：与登录地址（getAppConfig()，开发模式为 DEV_URL）同源的 http/https 页面。
+// 打印请求的可信来源：与登录地址（getAppConfig()，开发模式为 getDevUrl() 解析出的开发地址）同源的 http/https 页面。
 // 登录成功/登录失效的跳转都在应用同源内完成，因此不需要放宽；非 http/https 配置一律视为不可信
 function isTrustedPrintOrigin (frameUrl) {
   try {
