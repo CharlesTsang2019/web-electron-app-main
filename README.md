@@ -212,12 +212,13 @@ chmod +x scripts/create-shortcut.sh
 
 ## 快捷键
 - `F12` / `Ctrl+Shift+I`：切换开发者工具
-- `Ctrl+Shift+R`：清理缓存并刷新
-- `Ctrl+Shift+Delete`：全局清理缓存并刷新所有窗口
+- `Ctrl+Shift+R`：强制刷新当前窗口（全部资源重新下载，不删缓存、不清 Cookie）
+- `Ctrl+Shift+Delete`：兜底，彻底清空 HTTP 缓存并刷新所有窗口（不清 Cookie）
+- 页面状态栏「界面更新」按钮：带进度条，只更新 web 前端资源缓存，组态图（draw.io）缓存不动
 
 ## 项目结构
 - [`index.js`](index.js) — Electron 主进程逻辑（窗口、配置、MAC、分屏）
-- [`preload.js`](preload.js) — 预加载脚本（暴露关闭应用、清理缓存能力到渲染层）
+- [`preload.js`](preload.js) — 预加载脚本（暴露关闭应用能力到渲染层）
 - [`iscs.ini`](iscs.ini) — 外部配置文件模板
 - [`.env.example`](.env.example) — 开发环境变量模板（复制为 `.env.local`，见「本地开发」）
 - [`build/icon.png`](build/icon.png) — Linux 打包图标

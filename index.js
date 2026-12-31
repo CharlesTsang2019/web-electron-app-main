@@ -159,6 +159,30 @@ function getAppConfig () {
 }
 
 // ============================================================
+// 入口 HTML 预热
+// ------------------------------------------------------------
+// Nginx 对静态资源不返回 Cache-Control，Chromium 按启发式规则（距上次修改时间的 10%，数小时～
+// 数天）直接复用本地缓存的旧入口 HTML，发版后重启应用仍会加载旧版前端。
+// loadURL 之前先用 session.fetch(cache: 'reload') 拉一次最新入口并回写 HTTP 缓存：只刷新这一个
+// URL 的缓存条目，/hmi/（draw.io）等其余缓存与 Cookie 均不受影响（Electron 39 实测有效）。
+// 失败或超时不阻断后续加载，按常规 loadURL 处理。
+// ============================================================
+const ENTRY_PREWARM_TIMEOUT_MS = 3000;
+function prewarmEntry (url) {
+  if (!/^https?:/i.test(url)) return Promise.resolve();
+  let timer;
+  const warm = session.defaultSession
+    .fetch(url, { cache: 'reload' })
+    .then(res => res.arrayBuffer()) // 读完响应体，确保缓存条目完整写入
+    .then(() => console.log(`[入口] 已刷新入口缓存：${url}`))
+    .catch(error => console.warn('[入口] 刷新入口缓存失败，按常规加载：', error.message));
+  const timeout = new Promise(resolve => {
+    timer = setTimeout(resolve, ENTRY_PREWARM_TIMEOUT_MS);
+  });
+  return Promise.race([warm, timeout]).then(() => clearTimeout(timer));
+}
+
+// ============================================================
 // 本机 MAC 地址
 // ------------------------------------------------------------
 // 项目本身是 Web 端，无法在浏览器内拿到 MAC，因此由 Electron 主进程
@@ -294,18 +318,12 @@ function getStationIds () {
 //   width                = 窗口宽，默认 1920（1080p）
 //   height               = 窗口高，默认 1080
 //   fullscreen           = true 时占满该显示器，忽略 width/height
-//   clearCacheOnStartup  = 启动时是否清空 HTTP 缓存，默认 false。
-//                          注意：组态图（SVG/图片/JS）依赖磁盘缓存加速二次加载，
-//                          频繁清缓存会导致切换组态图变慢，如无必要请保持 false；
-//                          需要强制刷新前端资源时，可临时改为 true 或使用快捷键
-//                          Ctrl+Shift+R / CommandOrControl+Shift+Delete 手动清理。
 // ============================================================
 const DEFAULT_SCREEN_CONFIG = {
   multiScreen: true,
   width: 1920,
   height: 1080,
-  fullscreen: true,
-  clearCacheOnStartup: false
+  fullscreen: true
 };
 
 function parseBool (value, fallback) {
@@ -319,8 +337,7 @@ function getScreenConfig () {
     multiScreen: DEFAULT_SCREEN_CONFIG.multiScreen,
     width: DEFAULT_SCREEN_CONFIG.width,
     height: DEFAULT_SCREEN_CONFIG.height,
-    fullscreen: DEFAULT_SCREEN_CONFIG.fullscreen,
-    clearCacheOnStartup: DEFAULT_SCREEN_CONFIG.clearCacheOnStartup
+    fullscreen: DEFAULT_SCREEN_CONFIG.fullscreen
   };
 
   try {
@@ -331,7 +348,6 @@ function getScreenConfig () {
       cfg.width = parseInt(config.width, 10) || cfg.width;
       cfg.height = parseInt(config.height, 10) || cfg.height;
       cfg.fullscreen = parseBool(config.fullscreen, cfg.fullscreen);
-      cfg.clearCacheOnStartup = parseBool(config.clearCacheOnStartup, cfg.clearCacheOnStartup);
     } else {
       console.warn(`[Screen] 未找到配置文件 ${CONFIG_PATH}，使用默认分屏配置。`);
     }
@@ -435,13 +451,8 @@ async function clearCache () {
     // 清除所有session storage（可选）
     // await session.defaultSession.clearStorageData({ storages: ['session_storage'] });
 
-    // 清除网站数据
-    const cookies = await session.defaultSession.cookies.get({});
-    for (const cookie of cookies) {
-      const url = `${cookie.secure ? 'https' : 'http'}://${cookie.domain}${cookie.path}`;
-      await session.defaultSession.cookies.remove(url, cookie.name);
-    }
-    console.log('Cookie清理完成');
+    // 不清 Cookie（2026-12-24 起）：注入的 mac/stationId 与登录相关 Cookie 需要保留；
+    // 如确需清 Cookie，请到开发者工具 Application 面板手动清除
 
     console.log('缓存清理成功');
     return true;
@@ -868,7 +879,10 @@ function createWindow (options) {
   // 天津本地 metro 登录页
   //   http://10.140.100.1:31800/web/metro/login?projectId=29c3abf1-d585-4731-b92f-46f8fed67f75
   // 本地登录页 http://192.168.1.112:31800/web/metro/login?projectId=14701e1d-e577-49ba-81b8-10eef8a5afd0
-  win.loadURL(loadUrl)
+  // 先刷新入口缓存再加载，保证拿到的是最新版前端（见 prewarmEntry）
+  prewarmEntry(loadUrl).finally(() => {
+    if (!win.isDestroyed()) win.loadURL(loadUrl)
+  })
 
   // 注意：不要在这里自动 openDevTools！开着 DevTools 会显著拖慢组态图
   // （大量 SVG/Canvas）的渲染与资源加载；如需调试，按 F12 或 Ctrl+Shift+I 手动打开
@@ -1017,16 +1031,12 @@ function createWindow (options) {
       return;
     }
 
-    // Ctrl+Shift+R 快捷键清理缓存
+    // Ctrl+Shift+R 快捷键强制刷新当前窗口：跳过缓存重新下载本页全部资源并回写缓存
+    // （不删缓存、不清 Cookie，draw.io 等下次加载仍走缓存）。只更新 web 前端请用页面上的「界面更新」按钮
     if (input.control && input.shift && input.key.toLowerCase() === 'r') {
       event.preventDefault();
-      console.log('检测到Ctrl+Shift+R快捷键，开始清理缓存');
-      clearCache().then(success => {
-        // 刷新页面以加载最新内容
-        if (success) {
-          win.webContents.reload();
-        }
-      });
+      console.log('检测到Ctrl+Shift+R快捷键，强制刷新当前窗口');
+      win.webContents.reloadIgnoringCache();
     }
 
     // Ctrl+P（macOS 为 Command+P）打开当前窗口的打印预览：只在 keyDown 且非自动重复时触发，
@@ -1107,7 +1117,9 @@ function createWindowOnScreen () {
       try { curPath = new URL(cur).pathname; } catch (e) { curPath = cur; }
       if (curPath !== loginPath) {
         console.log('[Screen] 主窗口加载回登录页。');
-        win.loadURL(loginUrl);
+        prewarmEntry(loginUrl).finally(() => {
+          if (!win.isDestroyed()) win.loadURL(loginUrl);
+        });
       }
     }
 
@@ -1184,20 +1196,10 @@ ipcMain.on('close-app', async (event) => {
   const window = BrowserWindow.getFocusedWindow();
   // 注意：关闭时不再清空 HTTP 缓存。组态图（SVG/图片/JS）依赖磁盘缓存加速
   // 二次加载（与 Chrome 行为一致），每次退出都清空会导致下次启动/切换组态图
-  // 全部走网络重新拉取而变慢。需要清缓存请用快捷键 Ctrl+Shift+R /
-  // CommandOrControl+Shift+Delete，或配置 clearCacheOnStartup=true。
+  // 全部走网络重新拉取而变慢。更新前端请用页面上的「界面更新」按钮或 Ctrl+Shift+R；
+  // 彻底清空缓存请用 CommandOrControl+Shift+Delete。
   if (window) {
     window.close();
-  }
-});
-
-// 添加清理缓存的IPC事件处理
-ipcMain.on('clear-cache', async (event) => {
-  const success = await clearCache();
-  if (success) {
-    event.reply('clear-cache-success');
-  } else {
-    event.reply('clear-cache-error');
   }
 });
 
@@ -1234,29 +1236,20 @@ app.whenReady().then(async () => {
   // 清理上次异常退出遗留的打印预览临时目录（仅本应用前缀且足够陈旧的目录）
   cleanupStalePrintTempDirs();
 
-  // 是否启动清缓存由配置 clearCacheOnStartup 控制（默认 false）：
-  // 组态图（SVG/图片/JS）依赖磁盘缓存加速二次加载，与 Chrome 行为一致，
-  // 每次启动都清空会导致切换组态图全部走网络重新拉取而变慢。
-  // 需要强制加载 web 端最新 JS/CSS 时，将 iscs.ini 中 clearCacheOnStartup
-  // 改为 true，或使用快捷键 Ctrl+Shift+R / CommandOrControl+Shift+Delete 手动清理。
-  const startupCfg = getScreenConfig();
-  if (startupCfg.clearCacheOnStartup) {
-    console.log('[启动] clearCacheOnStartup=true，开始清理上次启动遗留的缓存...');
-    await clearCache();
-    console.log('[启动] 缓存清理完成');
-  } else {
-    console.log('[启动] clearCacheOnStartup=false，保留磁盘缓存以加速组态图二次加载');
-  }
+  // 启动时不清缓存：组态图（SVG/图片/JS）依赖磁盘缓存加速二次加载，与 Chrome 行为一致；
+  // 入口 HTML 的缓存由 prewarmEntry 在每次 loadURL 前刷新，发版后重启即可拿到最新前端
+  console.log('[启动] 保留磁盘缓存以加速组态图二次加载');
 
   // Linux 下首次启动时自动创建桌面快捷方式（仅 Linux 生效）
   createDesktopShortcut();
 
   createWindowOnScreen();
 
-  // 注册全局快捷键（在任何应用窗口都能触发）
+  // 注册全局快捷键（在任何应用窗口都能触发）——兜底：彻底清空 HTTP 缓存并刷新所有窗口
+  // （不清 Cookie；会连带清掉 draw.io 缓存，日常更新前端请用页面「界面更新」按钮或 Ctrl+Shift+R）
   // 注意：全局快捷键可能会与系统或其他应用的快捷键冲突
   const ret = globalShortcut.register('CommandOrControl+Shift+Delete', () => {
-    console.log('检测到全局快捷键CommandOrControl+Shift+Delete，开始清理缓存');
+    console.log('检测到全局快捷键CommandOrControl+Shift+Delete，清空 HTTP 缓存并刷新所有窗口');
     clearCache().then(success => {
       // 刷新所有窗口
       if (success) {
